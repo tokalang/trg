@@ -2,6 +2,7 @@
 import std/vec::{Vec}
 import src/unsafe_owned_vec::{UnsafeOwnedVec}
 import src/types::{LogicalLine, SyntaxFamily, InternedRecord, BlockDelimiter}
+import src/syntax::{is_decorator_or_attr_line}
 
 pub shape BeforeRing (
     lines: Vec<LogicalLine>,
@@ -146,7 +147,7 @@ pub fn calculate_block_context_start(
             // Hard stop on empty line
             break
         }
-        if trimmed.starts_with("@") || trimmed.starts_with("#[") {
+        if is_decorator_or_attr_line(trimmed) {
             cur_snap = check_idx
             continue
         }
@@ -171,7 +172,7 @@ pub fn calculate_block_context_start(
                         p_depth = p_depth - 1
                     }
                 }
-                if p_depth <= 0 && (up_trimmed.starts_with("@") || up_trimmed.starts_with("#[")) {
+                if p_depth <= 0 && is_decorator_or_attr_line(up_trimmed) {
                     found_opener = true
                     cur_snap = scan_up
                     break

@@ -6772,8 +6772,21 @@ print(f"{{p.returncode}}:{{rss_mb:.2f}}")
     assert r_v_focus.returncode == 0, f"Focus test suite failed (exit {r_v_focus.returncode}):\n{r_v_focus.stderr}\n{r_v_focus.stdout}"
     log("Test 189 passed: In-Symbol Focused Targeting (--focus) verified.")
 
+    # Test 190: First-Class Java Language Support, Disambiguation & Integrity Defense
+    log("Test 190: First-Class Java Language Support, Disambiguation & Integrity Defense (tests/test_java_symbols.py)")
+    java_script = repo_root / "tests" / "test_java_symbols.py"
+    assert java_script.exists(), f"Java test script not found at {java_script}"
+    env_v_java = dict(os.environ)
+    env_v_java["TRG_BIN"] = str(pkg_bin_path)
+    r_v_java = subprocess.run([
+        sys.executable,
+        str(java_script)
+    ], cwd=str(repo_root), env=env_v_java, capture_output=True, text=True)
+    assert r_v_java.returncode == 0, f"Java test suite failed (exit {r_v_java.returncode}):\n{r_v_java.stderr}\n{r_v_java.stdout}"
+    log("Test 190 passed: First-Class Java language support, disambiguation, and integrity defense verified.")
+
     log("=" * 60)
-    log("ALL 189 RIGOROUS QUALIFICATION TESTS PASSED ON PACKAGE ARTIFACT!")
+    log("ALL 190 RIGOROUS QUALIFICATION TESTS PASSED ON PACKAGE ARTIFACT!")
     log("=" * 60)
 
 if __name__ == "__main__":

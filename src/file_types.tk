@@ -70,7 +70,10 @@ pub fn get_builtin_file_types() -> Vec<FileTypeEntry> {
     // 5. html: *.html, *.htm (alias: htm)
     types#.push(make_entry_2("html", "html", "htm", "htm"))
 
-    // 6. js: *.js, *.jsx, *.mjs, *.cjs (alias: javascript)
+    // 6. java: *.java
+    types#.push(make_entry_1("java", "java", ""))
+
+    // 7. js: *.js, *.jsx, *.mjs, *.cjs (alias: javascript)
     types#.push(FileTypeEntry(
         canonical_name = string::from("js"),
         alias_count = 1:usize,

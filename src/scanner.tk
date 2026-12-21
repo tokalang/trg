@@ -25,6 +25,7 @@ import src/types::{
     SnippetProjection,
     BlockRange,
     BlockDelimiter,
+    LexicalDialect,
     LineLexicalInfo,
     BYTE_KIND_CODE
 }
@@ -63,6 +64,7 @@ import src/syntax::{
     scan_line_lexical_with_mask,
     DelimiterDepths,
     is_defining_symbol,
+    is_defining_symbol_with_dialect,
     extract_declared_identifier,
     utf8_truncate_len,
     check_is_runaway_definition,
@@ -1031,7 +1033,10 @@ fn scan_and_process_line(
 
         // Two-pass filter for --def-first
         if line_matches {
-            auto is_def = is_defining_symbol(lex.code_text.as_str(), plan)
+            auto is_def# = false
+            if !(scope_tracker.dialect == LexicalDialect::Java && lex.depth_before_paren > 0:usize) {
+                is_def = is_defining_symbol_with_dialect(lex.code_text.as_str(), plan, scope_tracker.dialect)
+            }
             match pass_mode {
                 auto ScanPass::DefinitionsOnly => {
                     if !is_def {
@@ -1405,6 +1410,7 @@ pub fn scan_file_stream_with_pass(
                                 lex.depth_after_paren,
                                 lex.has_code_brace_closer,
                                 lex.has_code_paren_closer,
+                                lex.has_top_brace_opener,
                                 lex.participates_in_indent,
                                 lex.statement_indent,
                                 family
@@ -1445,6 +1451,7 @@ pub fn scan_file_stream_with_pass(
                                     lex.depth_after_paren,
                                     lex.has_code_brace_closer,
                                     lex.has_code_paren_closer,
+                                    lex.has_top_brace_opener,
                                     lex.participates_in_indent,
                                     lex.statement_indent,
                                     family
@@ -1526,6 +1533,7 @@ pub fn scan_file_stream_with_pass(
                             lex.depth_after_paren,
                             lex.has_code_brace_closer,
                             lex.has_code_paren_closer,
+                            lex.has_top_brace_opener,
                             lex.participates_in_indent,
                             lex.statement_indent,
                             family

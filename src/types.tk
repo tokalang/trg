@@ -144,7 +144,8 @@ pub shape LexicalDialect (
     Toka = 1 |
     Rust = 2 |
     HashComment = 3 |
-    Bash = 4
+    Bash = 4 |
+    Java = 5
 )
 
 pub shape OutputFormat (
@@ -355,7 +356,8 @@ impl BlockRange {
 pub shape ScopeFrame (
     name: string,
     delimiter: BlockDelimiter,
-    depth: usize
+    depth: usize,
+    body_opened: bool
 )
 
 pub shape MatchRange (
@@ -526,6 +528,7 @@ pub shape LineLexicalInfo (
     depth_after_paren: usize,
     has_code_brace_closer: bool,
     has_code_paren_closer: bool,
+    has_top_brace_opener: bool,
     is_scope_decl: bool,
     starts_block: bool,
     delimiter: BlockDelimiter,
@@ -546,6 +549,7 @@ impl LineLexicalInfo {
             depth_after_paren = 0:usize,
             has_code_brace_closer = false,
             has_code_paren_closer = false,
+            has_top_brace_opener = false,
             is_scope_decl = false,
             starts_block = false,
             delimiter = BlockDelimiter::Brace,
