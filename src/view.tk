@@ -20,7 +20,8 @@ import src/syntax::{
     check_is_runaway_definition,
     check_is_runaway_definition_structured,
     check_is_self_closed_line,
-    check_is_self_closed_structured
+    check_is_self_closed_structured,
+    is_decorator_or_attr_line
 }
 import src/symbols::{outline_symbols_lines, SymbolRecord}
 import src/printer::{u64_to_string, json_escape}
@@ -2851,8 +2852,92 @@ fn execute_view_stream_point(
 shape BlockStackFrame (
     line_number: usize,
     delimiter: BlockDelimiter,
-    depth: usize
+    depth: usize,
+    body_opened: bool
 )
+
+fn advance_brace_block_stack(block_stack#: Vec<BlockStackFrame>, cur_line: usize, lex: LineLexicalInfo) {
+    auto opened_existing# = false
+    loop block_stack.len() > 0:usize {
+        auto top_idx = block_stack.len() - 1:usize
+        auto should_pop# = false
+        auto mark_opened# = false
+        {
+            auto &top_f = block_stack.borrow(top_idx)
+            if top_f.delimiter == BlockDelimiter::Brace {
+                if !top_f.body_opened {
+                    if lex.depth_after_brace < top_f.depth {
+                        should_pop = true
+                    } else if lex.depth_after_brace == top_f.depth && lex.depth_after_paren == 0:usize && lex.code_text.as_str().trim().ends_with(";") {
+                        should_pop = true
+                    } else if lex.has_top_brace_opener {
+                        if lex.depth_after_brace <= top_f.depth && lex.has_code_brace_closer {
+                            should_pop = true
+                            opened_existing = true
+                        } else {
+                            mark_opened = true
+                        }
+                    } else if lex.depth_after_paren == 0:usize && lex.depth_after_brace > top_f.depth {
+                        mark_opened = true
+                    }
+                } else {
+                    if lex.depth_after_brace <= top_f.depth {
+                        should_pop = true
+                    }
+                }
+            } else if top_f.delimiter == BlockDelimiter::Paren {
+                if !top_f.body_opened {
+                    if lex.depth_after_paren < top_f.depth {
+                        should_pop = true
+                    } else if lex.depth_after_paren > top_f.depth {
+                        mark_opened = true
+                    }
+                } else {
+                    if lex.depth_after_paren <= top_f.depth {
+                        should_pop = true
+                    }
+                }
+            }
+        }
+        if should_pop {
+            block_stack#.pop()
+        } else {
+            if mark_opened {
+                auto &top_f_mut# = block_stack#.borrow_mut(top_idx)
+                top_f_mut.body_opened = true
+                opened_existing = true
+            }
+            break
+        }
+    }
+
+    if opened_existing && !lex.starts_block {
+        return
+    }
+    if lex.starts_block && lex.delimiter == BlockDelimiter::Brace && lex.depth_after_brace == lex.depth_before_brace && lex.code_text.as_str().trim().ends_with(";") {
+        return
+    }
+
+    if lex.starts_block || lex.depth_after_brace > lex.depth_before_brace || lex.depth_after_paren > lex.depth_before_paren {
+        auto d_type = lex.delimiter
+        auto depth_val# = lex.depth_before_paren
+        auto opened# = lex.depth_after_paren > lex.depth_before_paren
+        auto self_closed_now# = (!opened) && (lex.depth_after_paren == lex.depth_before_paren) && lex.has_code_paren_closer
+        if d_type == BlockDelimiter::Brace {
+            depth_val = lex.depth_before_brace
+            opened = lex.depth_after_brace > lex.depth_before_brace
+            self_closed_now = (!opened) && (lex.depth_after_brace == lex.depth_before_brace) && lex.has_code_brace_closer
+        }
+        if !self_closed_now {
+            block_stack#.push(BlockStackFrame(
+                line_number = cur_line,
+                delimiter = d_type,
+                depth = depth_val,
+                body_opened = opened
+            ))
+        }
+    }
+}
 
 shape IndentStackFrame (
     line_number: usize,
@@ -2876,7 +2961,7 @@ fn snap_block_start_decorators(
         if trimmed.len == 0 {
             break
         }
-        if trimmed.starts_with("@") || trimmed.starts_with("#[") {
+        if is_decorator_or_attr_line(trimmed) {
             cur_snap = check_line_no
             continue
         }
@@ -2904,7 +2989,7 @@ fn snap_block_start_decorators(
                         p_depth = p_depth - 1
                     }
                 }
-                if p_depth <= 0 && (up_trimmed.starts_with("@") || up_trimmed.starts_with("#[")) {
+                if p_depth <= 0 && is_decorator_or_attr_line(up_trimmed) {
                     found_opener = true
                     cur_snap = scan_up
                     break
@@ -2921,6 +3006,128 @@ fn snap_block_start_decorators(
         break
     }
     return cur_snap
+}
+
+shape TargetBlockInit (
+    block_start: usize,
+    delim: BlockDelimiter,
+    target_depth: usize,
+    target_body_opened: bool,
+    block_end: usize,
+    block_closed: bool
+)
+
+fn init_target_brace_block(
+    target_line: usize,
+    lex: LineLexicalInfo,
+    block_stack: Vec<BlockStackFrame>
+) -> TargetBlockInit {
+    auto b_start# = target_line
+    auto d# = BlockDelimiter::Brace
+    auto t_depth# = 0:usize
+    auto t_opened# = true
+    auto b_end# = target_line
+    auto b_closed# = false
+
+    if lex.starts_block {
+        b_start = target_line
+        d = lex.delimiter
+        if d == BlockDelimiter::Brace {
+            t_depth = lex.depth_before_brace
+            t_opened = lex.has_top_brace_opener || (lex.depth_after_brace > t_depth)
+        } else {
+            t_depth = lex.depth_before_paren
+            t_opened = lex.depth_after_paren > t_depth
+        }
+    } else if block_stack.len() > 0:usize {
+        auto top_idx = block_stack.len() - 1:usize
+        auto &top_f = block_stack.borrow(top_idx)
+        b_start = top_f.line_number
+        d = top_f.delimiter
+        t_depth = top_f.depth
+        t_opened = top_f.body_opened
+        if d == BlockDelimiter::Brace && !t_opened && (lex.has_top_brace_opener || (lex.depth_after_paren == 0:usize && lex.depth_after_brace > t_depth)) {
+            t_opened = true
+        }
+    } else {
+        b_start = target_line
+        d = BlockDelimiter::Brace
+        t_depth = 0:usize
+        t_opened = lex.has_top_brace_opener || (lex.depth_after_brace > 0:usize)
+    }
+
+    if b_start == target_line {
+        auto is_paren_or_open = d == BlockDelimiter::Paren || t_opened
+        if is_paren_or_open && check_is_self_closed_structured(d, lex.depth_after_brace, lex.depth_after_paren, t_depth, lex.has_code_brace_closer, lex.has_code_paren_closer) {
+            b_end = target_line
+            b_closed = true
+        } else if d == BlockDelimiter::Brace && !t_opened && lex.depth_after_brace == t_depth && lex.depth_after_paren == 0:usize && lex.code_text.as_str().trim().ends_with(";") {
+            b_end = target_line
+            b_closed = true
+        }
+    } else {
+        if d == BlockDelimiter::Brace {
+            if t_opened && (lex.depth_before_brace > t_depth || lex.has_top_brace_opener) && lex.depth_after_brace <= t_depth && lex.has_code_brace_closer {
+                b_end = target_line
+                b_closed = true
+            } else if !t_opened && lex.depth_after_brace == t_depth && lex.depth_after_paren == 0:usize && lex.code_text.as_str().trim().ends_with(";") {
+                b_end = target_line
+                b_closed = true
+            }
+        } else if d == BlockDelimiter::Paren {
+            if lex.depth_before_paren > t_depth && lex.depth_after_paren <= t_depth && lex.has_code_paren_closer {
+                b_end = target_line
+                b_closed = true
+            }
+        }
+    }
+
+    return TargetBlockInit(
+        block_start = b_start,
+        delim = d,
+        target_depth = t_depth,
+        target_body_opened = t_opened,
+        block_end = b_end,
+        block_closed = b_closed
+    )
+}
+
+fn step_after_target_brace_block(
+    delim: BlockDelimiter,
+    target_depth: usize,
+    target_body_opened#: bool,
+    lex: LineLexicalInfo
+) -> bool {
+    match delim {
+        auto BlockDelimiter::Paren => {
+            if lex.depth_before_paren > target_depth && lex.depth_after_paren <= target_depth && lex.has_code_paren_closer {
+                return true
+            }
+            return false
+        }
+        auto BlockDelimiter::Brace => {
+            if !target_body_opened {
+                if lex.depth_after_brace == target_depth && lex.depth_after_paren == 0:usize && lex.code_text.as_str().trim().ends_with(";") {
+                    return true
+                }
+                if lex.has_top_brace_opener {
+                    target_body_opened = true
+                    if lex.depth_after_brace <= target_depth && lex.has_code_brace_closer {
+                        return true
+                    }
+                    return false
+                }
+                if lex.depth_after_paren == 0:usize && lex.depth_after_brace > target_depth {
+                    target_body_opened = true
+                }
+                return false
+            }
+            if lex.depth_before_brace > target_depth && lex.depth_after_brace <= target_depth && lex.has_code_brace_closer {
+                return true
+            }
+            return false
+        }
+    }
 }
 
 shape BlockDetectionResult (
@@ -2945,7 +3152,7 @@ fn snap_block_start_decorators_lines(
         if trimmed.len == 0 {
             break
         }
-        if trimmed.starts_with("@") || trimmed.starts_with("#[") {
+        if is_decorator_or_attr_line(trimmed) {
             cur_snap = check_line_no
             continue
         }
@@ -2972,7 +3179,7 @@ fn snap_block_start_decorators_lines(
                     } else if ch == ('(' as char) || ch == ('[' as char) {
                         p_depth = p_depth - 1
                         if p_depth <= 0 {
-                            if up_trimmed.starts_with("@") || up_trimmed.starts_with("#[") {
+                            if is_decorator_or_attr_line(up_trimmed) {
                                 found_opener = true
                             }
                             break
@@ -3015,6 +3222,7 @@ fn detect_block_range_for_lines(
     auto block_end# = target_line
     auto block_closed# = false
     auto target_depth# = 0:usize
+    auto target_body_opened# = true
     auto target_indent# = 0:usize
     auto delim# = BlockDelimiter::Brace
 
@@ -3036,36 +3244,7 @@ fn detect_block_range_for_lines(
         if cur_line < target_line {
             match family {
                 auto SyntaxFamily::Brace => {
-                    if lex.starts_block || lex.depth_after_brace > lex.depth_before_brace || lex.depth_after_paren > lex.depth_before_paren {
-                        auto d_type = lex.delimiter
-                        auto depth_val# = lex.depth_before_paren
-                        if d_type == BlockDelimiter::Brace {
-                            depth_val = lex.depth_before_brace
-                        }
-                        block_stack#.push(BlockStackFrame(
-                            line_number = cur_line,
-                            delimiter = d_type,
-                            depth = depth_val
-                        ))
-                    }
-
-                    loop block_stack.len() > 0:usize {
-                        auto top_idx = block_stack.len() - 1:usize
-                        auto should_pop# = false
-                        {
-                            auto &top_f = block_stack.borrow(top_idx)
-                            if top_f.delimiter == BlockDelimiter::Brace && lex.depth_after_brace <= top_f.depth {
-                                should_pop = true
-                            } else if top_f.delimiter == BlockDelimiter::Paren && lex.depth_after_paren <= top_f.depth {
-                                should_pop = true
-                            }
-                        }
-                        if should_pop {
-                            block_stack#.pop()
-                        } else {
-                            break
-                        }
-                    }
+                    advance_brace_block_stack(block_stack#, cur_line, lex)
                 }
                 auto SyntaxFamily::Indent => {
                     if lex.participates_in_indent {
@@ -3097,37 +3276,14 @@ fn detect_block_range_for_lines(
         } else if cur_line == target_line {
             match family {
                 auto SyntaxFamily::Brace => {
-                    if lex.starts_block {
-                        block_start = target_line
-                        delim = lex.delimiter
-                        if delim == BlockDelimiter::Brace {
-                            target_depth = lex.depth_before_brace
-                        } else {
-                            target_depth = lex.depth_before_paren
-                        }
-                    } else if block_stack.len() > 0:usize {
-                        auto top_idx = block_stack.len() - 1:usize
-                        auto &top_f = block_stack.borrow(top_idx)
-                        block_start = top_f.line_number
-                        delim = top_f.delimiter
-                        target_depth = top_f.depth
-                    } else {
-                        block_start = target_line
-                        delim = BlockDelimiter::Brace
-                        target_depth = 0:usize
-                    }
-
-                    if block_start == target_line && check_is_self_closed_structured(delim, lex.depth_after_brace, lex.depth_after_paren, target_depth, lex.has_code_brace_closer, lex.has_code_paren_closer) {
-                        block_end = target_line
+                    auto init_b = init_target_brace_block(target_line, lex, block_stack)
+                    block_start = init_b.block_start
+                    delim = init_b.delim
+                    target_depth = init_b.target_depth
+                    target_body_opened = init_b.target_body_opened
+                    if init_b.block_closed {
+                        block_end = init_b.block_end
                         block_closed = true
-                    } else if block_start < target_line {
-                        if delim == BlockDelimiter::Brace && lex.depth_before_brace > target_depth && lex.depth_after_brace <= target_depth && lex.has_code_brace_closer {
-                            block_end = target_line
-                            block_closed = true
-                        } else if delim == BlockDelimiter::Paren && lex.depth_before_paren > target_depth && lex.depth_after_paren <= target_depth && lex.has_code_paren_closer {
-                            block_end = target_line
-                            block_closed = true
-                        }
                     }
                 }
                 auto SyntaxFamily::Indent => {
@@ -3177,21 +3333,10 @@ fn detect_block_range_for_lines(
                     if check_is_runaway_definition_structured(lex.is_scope_decl, lex.depth_before_brace, delim, target_depth) {
                         break
                     }
-                    match delim {
-                        auto BlockDelimiter::Paren => {
-                            if lex.depth_before_paren > target_depth && lex.depth_after_paren <= target_depth && lex.has_code_paren_closer {
-                                block_end = cur_line
-                                block_closed = true
-                                break
-                            }
-                        }
-                        auto BlockDelimiter::Brace => {
-                            if lex.depth_before_brace > target_depth && lex.depth_after_brace <= target_depth && lex.has_code_brace_closer {
-                                block_end = cur_line
-                                block_closed = true
-                                break
-                            }
-                        }
+                    if step_after_target_brace_block(delim, target_depth, target_body_opened#, lex) {
+                        block_end = cur_line
+                        block_closed = true
+                        break
                     }
                 }
                 auto SyntaxFamily::Indent => {
@@ -3548,6 +3693,7 @@ fn execute_view_stream_block(
     auto block_stack# = Vec<BlockStackFrame>::new()
     auto delim# = BlockDelimiter::Brace
     auto target_depth# = 0:usize
+    auto target_body_opened# = true
 
     // For Indent syntax
     auto indent_stack# = Vec<IndentStackFrame>::new()
@@ -3620,36 +3766,7 @@ fn execute_view_stream_block(
                 if cur_line < target_line {
                     match family {
                         auto SyntaxFamily::Brace => {
-                            if lex.starts_block || lex.depth_after_brace > lex.depth_before_brace || lex.depth_after_paren > lex.depth_before_paren {
-                                auto d_type = lex.delimiter
-                                auto depth_val# = lex.depth_before_paren
-                                if d_type == BlockDelimiter::Brace {
-                                    depth_val = lex.depth_before_brace
-                                }
-                                block_stack#.push(BlockStackFrame(
-                                    line_number = cur_line,
-                                    delimiter = d_type,
-                                    depth = depth_val
-                                ))
-                            }
-
-                            loop block_stack.len() > 0:usize {
-                                auto top_idx = block_stack.len() - 1:usize
-                                auto should_pop# = false
-                                {
-                                    auto &top_f = block_stack.borrow(top_idx)
-                                    if top_f.delimiter == BlockDelimiter::Brace && lex.depth_after_brace <= top_f.depth {
-                                        should_pop = true
-                                    } else if top_f.delimiter == BlockDelimiter::Paren && lex.depth_after_paren <= top_f.depth {
-                                        should_pop = true
-                                    }
-                                }
-                                if should_pop {
-                                    block_stack#.pop()
-                                } else {
-                                    break
-                                }
-                            }
+                            advance_brace_block_stack(block_stack#, cur_line, lex)
 
                             if cur_line >= first_stored_line {
                                 before_ring#.push(string::from(pat_text))
@@ -3691,39 +3808,14 @@ fn execute_view_stream_block(
                     target_found = true
                     match family {
                         auto SyntaxFamily::Brace => {
-                            if lex.starts_block {
-                                block_start = target_line
-                                delim = lex.delimiter
-                                if delim == BlockDelimiter::Brace {
-                                    target_depth = lex.depth_before_brace
-                                } else {
-                                    target_depth = lex.depth_before_paren
-                                }
-                            } else if block_stack.len() > 0:usize {
-                                // Target line is inside or at the end of an existing block: preserve opener!
-                                auto top_idx = block_stack.len() - 1:usize
-                                auto &top_f = block_stack.borrow(top_idx)
-                                block_start = top_f.line_number
-                                delim = top_f.delimiter
-                                target_depth = top_f.depth
-                            } else {
-                                block_start = target_line
-                                delim = BlockDelimiter::Brace
-                                target_depth = 0:usize
-                            }
-
-                            if block_start == target_line && check_is_self_closed_structured(delim, lex.depth_after_brace, lex.depth_after_paren, target_depth, lex.has_code_brace_closer, lex.has_code_paren_closer) {
-                                block_end = target_line
+                            auto init_b = init_target_brace_block(target_line, lex, block_stack)
+                            block_start = init_b.block_start
+                            delim = init_b.delim
+                            target_depth = init_b.target_depth
+                            target_body_opened = init_b.target_body_opened
+                            if init_b.block_closed {
+                                block_end = init_b.block_end
                                 block_closed = true
-                            } else if block_start < target_line {
-                                // Target line is the closer for this enclosing block!
-                                if delim == BlockDelimiter::Brace && lex.depth_before_brace > target_depth && lex.depth_after_brace <= target_depth && lex.has_code_brace_closer {
-                                    block_end = target_line
-                                    block_closed = true
-                                } else if delim == BlockDelimiter::Paren && lex.depth_before_paren > target_depth && lex.depth_after_paren <= target_depth && lex.has_code_paren_closer {
-                                    block_end = target_line
-                                    block_closed = true
-                                }
                             }
                         }
                         auto SyntaxFamily::Indent => {
@@ -3765,6 +3857,12 @@ fn execute_view_stream_block(
                         }
                     }
                     block_start = snap_block_start_decorators(block_start, first_stored_line, before_ring)
+                    if block_closed {
+                        early_stop = true
+                        cursor = cursor + nl_pos + 1
+                        cur_line = cur_line + 1
+                        break
+                    }
                 } else {
                     // cur_line > target_line: scan forward to find block_end
                     if cur_line <= target_line + max_block_cap {
@@ -3780,27 +3878,13 @@ fn execute_view_stream_block(
                                 break
                             }
 
-                            match delim {
-                                auto BlockDelimiter::Paren => {
-                                    if lex.depth_before_paren > target_depth && lex.depth_after_paren <= target_depth && lex.has_code_paren_closer {
-                                        block_end = cur_line
-                                        block_closed = true
-                                        early_stop = true
-                                        cursor = cursor + nl_pos + 1
-                                        cur_line = cur_line + 1
-                                        break
-                                    }
-                                }
-                                auto BlockDelimiter::Brace => {
-                                    if lex.depth_before_brace > target_depth && lex.depth_after_brace <= target_depth && lex.has_code_brace_closer {
-                                        block_end = cur_line
-                                        block_closed = true
-                                        early_stop = true
-                                        cursor = cursor + nl_pos + 1
-                                        cur_line = cur_line + 1
-                                        break
-                                    }
-                                }
+                            if step_after_target_brace_block(delim, target_depth, target_body_opened#, lex) {
+                                block_end = cur_line
+                                block_closed = true
+                                early_stop = true
+                                cursor = cursor + nl_pos + 1
+                                cur_line = cur_line + 1
+                                break
                             }
                         }
                         auto SyntaxFamily::Indent => {
@@ -3838,22 +3922,7 @@ fn execute_view_stream_block(
             if cur_line < target_line {
                 match family {
                     auto SyntaxFamily::Brace => {
-                        if lex.starts_block || lex.depth_after_brace > lex.depth_before_brace || lex.depth_after_paren > lex.depth_before_paren {
-                            auto d_type = lex.delimiter
-                            auto depth_val# = lex.depth_before_paren
-                            if d_type == BlockDelimiter::Brace { depth_val = lex.depth_before_brace }
-                            block_stack#.push(BlockStackFrame(line_number = cur_line, delimiter = d_type, depth = depth_val))
-                        }
-                        loop block_stack.len() > 0:usize {
-                            auto top_idx = block_stack.len() - 1:usize
-                            auto should_pop# = false
-                            {
-                                auto &top_f = block_stack.borrow(top_idx)
-                                if top_f.delimiter == BlockDelimiter::Brace && lex.depth_after_brace <= top_f.depth { should_pop = true }
-                                else if top_f.delimiter == BlockDelimiter::Paren && lex.depth_after_paren <= top_f.depth { should_pop = true }
-                            }
-                            if should_pop { block_stack#.pop() } else { break }
-                        }
+                        advance_brace_block_stack(block_stack#, cur_line, lex)
                         if cur_line >= first_stored_line {
                             before_ring#.push(string::from(pat_text))
                         }
@@ -3884,39 +3953,14 @@ fn execute_view_stream_block(
                 target_found = true
                 match family {
                     auto SyntaxFamily::Brace => {
-                        if lex.starts_block {
-                            block_start = target_line
-                            delim = lex.delimiter
-                            if delim == BlockDelimiter::Brace {
-                                target_depth = lex.depth_before_brace
-                            } else {
-                                target_depth = lex.depth_before_paren
-                            }
-                        } else if block_stack.len() > 0:usize {
-                            // Target line is inside or at the end of an existing block: preserve opener!
-                            auto top_idx = block_stack.len() - 1:usize
-                            auto &top_f = block_stack.borrow(top_idx)
-                            block_start = top_f.line_number
-                            delim = top_f.delimiter
-                            target_depth = top_f.depth
-                        } else {
-                            block_start = target_line
-                            delim = BlockDelimiter::Brace
-                            target_depth = 0:usize
-                        }
-
-                        if block_start == target_line && check_is_self_closed_structured(delim, lex.depth_after_brace, lex.depth_after_paren, target_depth, lex.has_code_brace_closer, lex.has_code_paren_closer) {
-                            block_end = target_line
+                        auto init_b = init_target_brace_block(target_line, lex, block_stack)
+                        block_start = init_b.block_start
+                        delim = init_b.delim
+                        target_depth = init_b.target_depth
+                        target_body_opened = init_b.target_body_opened
+                        if init_b.block_closed {
+                            block_end = init_b.block_end
                             block_closed = true
-                        } else if block_start < target_line {
-                            // Target line is the closer for this enclosing block!
-                            if delim == BlockDelimiter::Brace && lex.depth_before_brace > target_depth && lex.depth_after_brace <= target_depth && lex.has_code_brace_closer {
-                                block_end = target_line
-                                block_closed = true
-                            } else if delim == BlockDelimiter::Paren && lex.depth_before_paren > target_depth && lex.depth_after_paren <= target_depth && lex.has_code_paren_closer {
-                                block_end = target_line
-                                block_closed = true
-                            }
                         }
                     }
                     auto SyntaxFamily::Indent => {
@@ -3967,19 +4011,9 @@ fn execute_view_stream_block(
                         if check_is_runaway_definition_structured(lex.is_scope_decl, lex.depth_before_brace, delim, target_depth) {
                             early_stop = true
                         } else {
-                            match delim {
-                                auto BlockDelimiter::Paren => {
-                                    if lex.depth_before_paren > target_depth && lex.depth_after_paren <= target_depth && lex.has_code_paren_closer {
-                                        block_end = cur_line
-                                        block_closed = true
-                                    }
-                                }
-                                auto BlockDelimiter::Brace => {
-                                    if lex.depth_before_brace > target_depth && lex.depth_after_brace <= target_depth && lex.has_code_brace_closer {
-                                        block_end = cur_line
-                                        block_closed = true
-                                    }
-                                }
+                            if step_after_target_brace_block(delim, target_depth, target_body_opened#, lex) {
+                                block_end = cur_line
+                                block_closed = true
                             }
                         }
                     }
@@ -4370,6 +4404,8 @@ fn check_kw_prefix(s: str) -> bool {
     if s.starts_with("case ") || s.starts_with("default:") { return true }
     if s.starts_with("for ") || s.starts_with("for(") || s.starts_with("for{") { return true }
     if s.starts_with("while ") || s.starts_with("while(") || s.starts_with("while{") || s.starts_with("loop ") || s.starts_with("loop{") { return true }
+    if s.starts_with("do ") || s.starts_with("do{") || s == "do" { return true }
+    if s.starts_with("synchronized ") || s.starts_with("synchronized(") { return true }
     if s.starts_with("try ") || s.starts_with("try{") || s.starts_with("try:") || s == "try" { return true }
     if s.starts_with("catch ") || s.starts_with("catch(") || s.starts_with("catch{") || s.starts_with("except ") || s.starts_with("except:") || s.starts_with("finally") { return true }
     if s.starts_with("return") {
@@ -4438,14 +4474,23 @@ fn compute_skeleton_fold(
 
     if num_lines > 2:usize {
         auto sig_end_line# = sym_start
+        auto cur_depths# = DelimiterDepths::new()
         match family {
             auto SyntaxFamily::Brace => {
+                auto pre_i# = 1:usize
+                loop pre_i < sym_start {
+                    update_delimiter_depths(lines.borrow(pre_i - 1:usize).as_str(), cur_depths#, dialect)
+                    pre_i = pre_i + 1:usize
+                }
+                auto base_brace_depth = cur_depths.brace_depth
                 auto s_l# = sym_start
                 loop s_l <= sym_end {
-                    auto raw = lines.borrow(s_l - 1:usize).as_str()
-                    if raw.index_of('{' as char).is_some() || raw.index_of(';' as char).is_some() {
-                        sig_end_line = s_l
-                        break
+                    auto lex_sig = scan_line_lexical(lines.borrow(s_l - 1:usize).as_str(), cur_depths#, dialect)
+                    if s_l >= target_line && cur_depths.paren_depth == 0:usize {
+                        if cur_depths.brace_depth > base_brace_depth || (cur_depths.brace_depth == base_brace_depth && lex_sig.code_text.as_str().trim().ends_with(";")) {
+                            sig_end_line = s_l
+                            break
+                        }
                     }
                     s_l = s_l + 1:usize
                 }
@@ -4472,17 +4517,6 @@ fn compute_skeleton_fold(
 
         match family {
             auto SyntaxFamily::Brace => {
-                auto cur_depths# = DelimiterDepths::new()
-                auto pre_i# = 1:usize
-                loop pre_i < sym_start {
-                    update_delimiter_depths(lines.borrow(pre_i - 1:usize).as_str(), cur_depths#, dialect)
-                    pre_i = pre_i + 1:usize
-                }
-                auto sig_i# = sym_start
-                loop sig_i <= sig_end_line {
-                    auto _ = scan_line_lexical(lines.borrow(sig_i - 1:usize).as_str(), cur_depths#, dialect)
-                    sig_i = sig_i + 1:usize
-                }
                 auto fn_body_depth# = cur_depths.brace_depth
                 if fn_body_depth == 0:usize {
                     fn_body_depth = 1:usize
@@ -4497,10 +4531,11 @@ fn compute_skeleton_fold(
                     auto d_a = lex.depth_after_brace
 
                     auto is_closer = is_block_closer(lex.code_text.as_str(), d_a, fn_body_depth)
+                    auto is_top_cf_branch = (d_b == fn_body_depth) || (lex.code_text.as_str().trim().starts_with("}") && d_b == fn_body_depth + 1:usize)
                     if is_closer {
                         kept_flags#.set(b_line - sym_start, true)
                         in_cf_header = false
-                    } else if d_b == fn_body_depth && is_control_flow_or_decl(lex.code_text.as_str()) {
+                    } else if is_top_cf_branch && is_control_flow_or_decl(lex.code_text.as_str()) {
                         kept_flags#.set(b_line - sym_start, true)
                         if d_a == fn_body_depth && lex.code_text.index_of('{' as char).is_none() && lex.code_text.index_of(';' as char).is_none() {
                             in_cf_header = true
@@ -4978,6 +5013,33 @@ fn execute_view_stream_symbol(opts: ViewOptions) -> Result<ViewResult, string> {
             }
         }
         si = si + 1:usize
+    }
+
+    if !target_has_scope && matched_indices.len() > 1:usize {
+        auto type_idx_opt# = Option<usize>::None
+        auto type_count# = 0:usize
+        auto all_others_ctor# = true
+        auto mi# = 0:usize
+        loop mi < matched_indices.len() {
+            auto idx = matched_indices.get(mi)
+            auto &cand = sym_data.symbols.borrow(idx)
+            auto k = cand.kind.as_str()
+            if k == "class" || k == "interface" || k == "enum" || k == "record" || k == "struct" {
+                type_idx_opt = Option<usize>::Some(idx)
+                type_count = type_count + 1:usize
+            } else if k == "constructor" && cand.scope.as_str() == target_name.as_str() {
+                // constructor owned by this bare type name
+            } else {
+                all_others_ctor = false
+                break
+            }
+            mi = mi + 1:usize
+        }
+        if all_others_ctor && type_count == 1:usize && type_idx_opt.is_some() {
+            auto picked = type_idx_opt.unwrap()
+            matched_indices#.clear()
+            matched_indices#.push(picked)
+        }
     }
 
     if matched_indices.len() == 0:usize {
