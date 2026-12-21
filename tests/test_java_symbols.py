@@ -307,6 +307,8 @@ public enum Status {
             assert "LOCK" not in names
             assert "if" not in names
             assert "synchronized" not in names
+            assert "run" not in names, f"Anonymous Runnable.run leaked: {sc['symbols']}"
+            assert "apply" not in names, f"Enum constant anonymous PLUS.apply leaked: {sc['symbols']}"
 
             ctors = [s for s in sc["symbols"] if s["kind"] == "constructor"]
             assert len(ctors) == 2, f"Expected 2 Status constructors, got: {ctors}"
@@ -809,6 +811,135 @@ def test_inline_declarations_and_contextual_keywords():
             proc.wait(timeout=5)
 
 
+def test_anonymous_and_local_exclusion_contract():
+    with tempfile.TemporaryDirectory() as tmpdir:
+        tmp = pathlib.Path(tmpdir)
+
+        # All forms of anonymous inner classes + method-local class + Guard multiline calls
+        anon = tmp / "AnonymousCases.java"
+        anon.write_text("""class AnonymousCases {
+    Runnable a = new Runnable() {
+        @Override
+        public void run() {}
+    };
+    void use(Runnable r) {}
+    static class Box {
+        Box(Runnable r) {}
+        void insideBox() {}
+    }
+    Runnable demo(boolean flag) {
+        Runnable b = new Runnable() {
+            @Override
+            public void run() {
+                String tag = "in-local-var-anon";
+            }
+        };
+        use(new Runnable() {
+            @Override
+            public void run() {
+                String tag = "in-arg-anon";
+            }
+        });
+        new Box((Runnable) new Runnable() {
+            @Override
+            public void run() {}
+        });
+        Runnable c = new Runnable() {
+            @Override public void run() {}
+        };
+        Runnable d = flag ? new Runnable() {
+            public void run() {}
+        } : b;
+        class LocalHelper {
+            void helper() {
+                String tag = "in-local-class";
+            }
+        }
+        return new Runnable() {
+            public void run() {
+                Runnable nested = new Runnable() {
+                    public void run() {}
+                };
+                nested.run();
+            }
+        };
+    }
+}
+""")
+        r_sym = run_trg(["symbols", str(anon), "--json"])
+        assert r_sym.returncode == 0, r_sym.stderr
+        syms = json.loads(r_sym.stdout)
+        names = [s["name"] for s in syms]
+        assert "run" not in names, syms
+        assert "LocalHelper" not in names, syms
+        assert "helper" not in names, syms
+        expected = {
+            ("", "AnonymousCases", "class"),
+            ("AnonymousCases", "use", "method"),
+            ("AnonymousCases", "Box", "class"),
+            ("Box", "Box", "constructor"),
+            ("Box", "insideBox", "method"),
+            ("AnonymousCases", "demo", "method"),
+        }
+        actual = {(s["scope"], s["name"], s["kind"]) for s in syms}
+        assert actual == expected, f"Expected {expected}, got {actual}"
+
+        # MCP trg_symbols verified integrity
+        proc, call = mcp_session()
+        try:
+            r_mcp = call("tools/call", {"name": "trg_symbols", "arguments": {"path": str(anon), "format": "json"}}, 2)
+            sc = r_mcp["result"]["structuredContent"]
+            assert sc["parser_integrity"] == "verified", sc
+            assert len(sc["symbols"]) == len(expected), sc["symbols"]
+        finally:
+            proc.stdin.close()
+            proc.wait(timeout=5)
+
+        # --scope and --group-by-scope attribute lines inside anonymous callbacks & local classes to demo()
+        r_scope = run_trg(["-n", "--scope", "-F", "in-arg-anon", str(anon)])
+        assert r_scope.returncode == 0, r_scope.stderr
+        assert "[demo " in r_scope.stdout, r_scope.stdout
+
+        r_grp = run_trg(["-n", "--group-by-scope", "-F", "in-arg-anon", str(anon)])
+        assert r_grp.returncode == 0, r_grp.stderr
+        assert "Runnable demo()" in r_grp.stdout, r_grp.stdout
+        assert "void run()" not in r_grp.stdout, r_grp.stdout
+
+        r_grp_loc = run_trg(["-n", "--group-by-scope", "-F", "in-local-class", str(anon)])
+        assert r_grp_loc.returncode == 0, r_grp_loc.stderr
+        assert "Runnable demo()" in r_grp_loc.stdout, r_grp_loc.stdout
+        assert "LocalHelper" not in r_grp_loc.stdout, r_grp_loc.stdout
+
+        # --block hydration on a line inside an anonymous callback still works
+        r_blk = run_trg(["view", f"{anon}:21", "--block"])
+        assert r_blk.returncode == 0, r_blk.stderr
+        assert "in-arg-anon" in r_blk.stdout, r_blk.stdout
+
+        # Guard.java multiline call must still never leak Builder()
+        guard = tmp / "Guard.java"
+        guard.write_text("""class Guard {
+    static int wrap(int x) { return x; }
+    static int Builder(int x) { return x; }
+    int call(int arg) {
+        return wrap(
+            Builder(
+                arg
+            )
+        );
+    }
+}
+""")
+        r_g = run_trg(["symbols", str(guard), "--json"])
+        assert r_g.returncode == 0, r_g.stderr
+        gsyms = {(s["scope"], s["name"], s["kind"]) for s in json.loads(r_g.stdout)}
+        assert gsyms == {
+            ("", "Guard", "class"),
+            ("Guard", "wrap", "method"),
+            ("Guard", "Builder", "method"),
+            ("Guard", "call", "method"),
+        }, gsyms
+
+
 def main():
     print(f"Running First-Class Java Support qualification suite using: {TRG_BIN}")
     test_file_type_registration_and_filter()
@@ -827,6 +958,8 @@ def main():
     print("  [PASS] test_multiline_return_type_compact_ctor_and_utf8_json")
     test_inline_declarations_and_contextual_keywords()
     print("  [PASS] test_inline_declarations_and_contextual_keywords")
+    test_anonymous_and_local_exclusion_contract()
+    print("  [PASS] test_anonymous_and_local_exclusion_contract")
     print("ALL test_java_symbols.py tests PASSED successfully!")
 
 

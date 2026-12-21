@@ -704,6 +704,8 @@ pub fn outline_symbols_file(opts: SymbolsOptions) -> Result<SymbolsResult, strin
                     }
                 }
                 auto dt_trim = decl_text.trim()
+                auto java_top_level = dialect == LexicalDialect::Java && !d.in_heredoc && lex.depth_before_paren == 0:usize && open_stack.len() == 0:usize && lex.depth_before_brace == 0:usize
+                auto java_decl_allowed = dialect != LexicalDialect::Java || java_top_level || in_java_type_member
                 if !in_java_type_member || dt_trim.len == 0:usize {
                     if pending_java_hdr.len() > 0:usize {
                         pending_java_hdr = string::new()
@@ -755,7 +757,7 @@ pub fn outline_symbols_file(opts: SymbolsOptions) -> Result<SymbolsResult, strin
                     }
                 }
 
-                if !used_pending && !d.in_heredoc && !(dialect == LexicalDialect::Java && lex.depth_before_paren > 0:usize) {
+                if !used_pending && java_decl_allowed && !d.in_heredoc && !(dialect == LexicalDialect::Java && lex.depth_before_paren > 0:usize) {
                     ident = extract_declared_identifier_with_dialect(decl_text, dialect)
                     if ident.len() == 0:usize && in_java_type_member && dt_trim.len > 0:usize {
                         if top_is_record && is_java_compact_constructor(decl_text, top_record_name.as_str()) {
@@ -788,7 +790,8 @@ pub fn outline_symbols_file(opts: SymbolsOptions) -> Result<SymbolsResult, strin
                         auto kind_raw = classify_symbol_kind_with_dialect(active_decl_text, dialect)
                         kind = cede kind_raw
                     }
-                    auto skip_decl = (dialect == LexicalDialect::Java && kind.as_str() == "constructor" && !is_valid_java_constructor_in_stack(open_stack, ident.as_str()))
+                    auto skip_top_non_type = dialect == LexicalDialect::Java && java_top_level && !is_type_symbol_kind(kind.as_str())
+                    auto skip_decl = skip_top_non_type || (dialect == LexicalDialect::Java && kind.as_str() == "constructor" && !is_valid_java_constructor_in_stack(open_stack, ident.as_str()))
                     if !skip_decl {
                         auto scope_name# = string::new()
 
@@ -1258,6 +1261,8 @@ pub fn outline_symbols_lines(
             }
         }
         auto dt_trim = decl_text.trim()
+        auto java_top_level = dialect == LexicalDialect::Java && !d.in_heredoc && lex.depth_before_paren == 0:usize && open_stack.len() == 0:usize && lex.depth_before_brace == 0:usize
+        auto java_decl_allowed = dialect != LexicalDialect::Java || java_top_level || in_java_type_member
         if !in_java_type_member || dt_trim.len == 0:usize {
             if pending_java_hdr.len() > 0:usize {
                 pending_java_hdr = string::new()
@@ -1309,7 +1314,7 @@ pub fn outline_symbols_lines(
             }
         }
 
-        if !used_pending && !d.in_heredoc && !(dialect == LexicalDialect::Java && lex.depth_before_paren > 0:usize) {
+        if !used_pending && java_decl_allowed && !d.in_heredoc && !(dialect == LexicalDialect::Java && lex.depth_before_paren > 0:usize) {
             ident = extract_declared_identifier_with_dialect(decl_text, dialect)
             if ident.len() == 0:usize && in_java_type_member && dt_trim.len > 0:usize {
                 if top_is_record && is_java_compact_constructor(decl_text, top_record_name.as_str()) {
@@ -1342,7 +1347,8 @@ pub fn outline_symbols_lines(
                 auto kind_raw = classify_symbol_kind_with_dialect(active_decl_text, dialect)
                 kind = cede kind_raw
             }
-            auto skip_decl = (dialect == LexicalDialect::Java && kind.as_str() == "constructor" && !is_valid_java_constructor_in_stack(open_stack, ident.as_str()))
+            auto skip_top_non_type = dialect == LexicalDialect::Java && java_top_level && !is_type_symbol_kind(kind.as_str())
+            auto skip_decl = skip_top_non_type || (dialect == LexicalDialect::Java && kind.as_str() == "constructor" && !is_valid_java_constructor_in_stack(open_stack, ident.as_str()))
             if !skip_decl {
                 auto scope_name# = string::new()
 

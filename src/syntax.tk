@@ -2733,6 +2733,8 @@ impl ScopeTracker {
         }
 
         auto ct = code_text.trim()
+        auto java_top_level = self.dialect == LexicalDialect::Java && depth_before_paren == 0:usize && self.frames.len() == 0:usize && depth_before_brace == 0:usize
+        auto java_decl_allowed = self.dialect != LexicalDialect::Java || java_top_level || in_java_type_member
         if !in_java_type_member || ct.len == 0:usize {
             if self.pending_java_hdr.len() > 0:usize {
                 self.pending_java_hdr = string::new()
@@ -2782,8 +2784,16 @@ impl ScopeTracker {
             }
         }
 
-        if !used_pending_hdr && !(self.dialect == LexicalDialect::Java && depth_before_paren > 0:usize) {
+        if !used_pending_hdr && java_decl_allowed && !(self.dialect == LexicalDialect::Java && depth_before_paren > 0:usize) {
             scope_decl = detect_declaration_scope_with_dialect(code_text, self.dialect)
+            if java_top_level && scope_decl.len() > 0:usize {
+                auto top_p = parse_java_declaration(code_text)
+                auto top_k = top_p.kind.as_str()
+                auto top_is_t = top_k == "class" || top_k == "interface" || top_k == "enum" || top_k == "record"
+                if !top_p.matched || !top_is_t {
+                    scope_decl = string::new()
+                }
+            }
             if scope_decl.len() == 0:usize && in_java_type_member && ct.len > 0:usize {
                 if top_record_name.len() > 0:usize && is_java_compact_constructor(code_text, top_record_name.as_str()) {
                     auto cut_c# = ct.len
