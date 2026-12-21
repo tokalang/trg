@@ -2926,7 +2926,7 @@ fn advance_brace_block_stack(block_stack#: Vec<BlockStackFrame>, cur_line: usize
         if d_type == BlockDelimiter::Brace {
             depth_val = lex.depth_before_brace
             opened = lex.depth_after_brace > lex.depth_before_brace
-            self_closed_now = (!opened) && (lex.depth_after_brace == lex.depth_before_brace) && lex.has_code_brace_closer
+            self_closed_now = lex.has_top_brace_opener && (!opened) && (lex.depth_after_brace == lex.depth_before_brace) && lex.has_code_brace_closer
         }
         if !self_closed_now {
             block_stack#.push(BlockStackFrame(

@@ -562,7 +562,9 @@ pub fn outline_symbols_file(opts: SymbolsOptions) -> Result<SymbolsResult, strin
 
                         auto delim = detect_block_delimiter_with_dialect(decl_text, dialect)
                         auto is_self_closed# = false
-                        if check_is_self_closed_structured(delim, lex.depth_after_brace, lex.depth_after_paren, lex.depth_before_brace, lex.has_code_brace_closer, lex.has_code_paren_closer) {
+                        auto self_closed_chk = check_is_self_closed_structured(delim, lex.depth_after_brace, lex.depth_after_paren, lex.depth_before_brace, lex.has_code_brace_closer, lex.has_code_paren_closer)
+                        auto can_self_close = delim == BlockDelimiter::Paren || lex.has_top_brace_opener
+                        if can_self_close && self_closed_chk {
                             is_self_closed = true
                         }
                         auto arr_opt = find_arrow_function_pos(decl_text)
@@ -930,7 +932,9 @@ pub fn outline_symbols_lines(
 
                 auto delim = detect_block_delimiter_with_dialect(decl_text, dialect)
                 auto is_self_closed# = false
-                if check_is_self_closed_structured(delim, lex.depth_after_brace, lex.depth_after_paren, lex.depth_before_brace, lex.has_code_brace_closer, lex.has_code_paren_closer) {
+                auto self_closed_chk = check_is_self_closed_structured(delim, lex.depth_after_brace, lex.depth_after_paren, lex.depth_before_brace, lex.has_code_brace_closer, lex.has_code_paren_closer)
+                auto can_self_close = delim == BlockDelimiter::Paren || lex.has_top_brace_opener
+                if can_self_close && self_closed_chk {
                     is_self_closed = true
                 }
                 auto arr_opt = find_arrow_function_pos(decl_text)

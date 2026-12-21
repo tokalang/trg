@@ -561,6 +561,34 @@ public class C {
         assert r_pblk.returncode == 0, r_pblk.stderr
         assert "arg" in r_pblk.stdout, r_pblk.stdout
 
+        # 4. First-line parameter brace annotation `@Anno({A, B})` on wrapped/Allman signatures
+        kr_wrap = tmp / "KRWrap.java"
+        kr_wrap.write_text("""public class KRWrap {
+    public int foo(@Anno({A, B}) int x,
+                   int y) {
+        return x + y;
+    }
+
+    public int allman(@Anno({A, B}) int x)
+    {
+        return x;
+    }
+}
+""")
+        r_kr_sym = run_trg(["symbols", str(kr_wrap), "--json"])
+        assert r_kr_sym.returncode == 0, r_kr_sym.stderr
+        kr_syms = {(s["scope"], s["name"]): s for s in json.loads(r_kr_sym.stdout)}
+        assert kr_syms[("KRWrap", "foo")]["range"] == [2, 5], kr_syms[("KRWrap", "foo")]
+        assert kr_syms[("KRWrap", "allman")]["range"] == [7, 10], kr_syms[("KRWrap", "allman")]
+
+        r_kr_grp = run_trg(["-F", "-n", "--group-by-scope", "return x + y", str(kr_wrap)])
+        assert r_kr_grp.returncode == 0, r_kr_grp.stderr
+        assert "public int foo()" in r_kr_grp.stdout, r_kr_grp.stdout
+
+        r_kr_blk = run_trg(["view", f"{kr_wrap}:4", "--block"])
+        assert r_kr_blk.returncode == 0, r_kr_blk.stderr
+        assert "[block: L2-L5]" in r_kr_blk.stdout, r_kr_blk.stdout
+
 
 def main():
     print(f"Running First-Class Java Support qualification suite using: {TRG_BIN}")

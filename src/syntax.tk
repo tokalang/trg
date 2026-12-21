@@ -2278,7 +2278,7 @@ impl ScopeTracker {
             if delim == BlockDelimiter::Paren {
                 target_d = depth_before_paren
             }
-            auto is_self_closed# = check_is_self_closed_structured(
+            auto is_self_closed# = (delim == BlockDelimiter::Paren || has_top_brace_opener) && check_is_self_closed_structured(
                 delim,
                 depth_after_brace,
                 depth_after_paren,
