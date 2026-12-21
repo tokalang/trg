@@ -34,7 +34,11 @@ import src/syntax::{
     is_declaration_or_boundary_line,
     utf8_truncate_len,
     is_java_compact_constructor,
-    is_java_pending_header_prefix
+    is_java_pending_header_prefix,
+    JavaInlineStmt,
+    extract_java_inline_type_body,
+    extract_java_inline_sibling_tail,
+    split_java_inline_statements
 }
 import src/printer::{u64_to_string, json_escape}
 import src/parse::{parse_usize_strict, parse_size_bytes_strict}
@@ -88,6 +92,137 @@ fn is_type_symbol_kind(kind: str) -> bool {
            kind == "struct" || kind == "trait" || kind == "shape"
 }
 
+fn ends_with_semicolon_before_brace(code_text: str) -> bool {
+    auto s# = code_text.trim()
+    loop s.len > 0:usize && s.ends_with("}") {
+        s = s.substr(0:usize, s.len - 1:usize).trim()
+    }
+    return s.ends_with(";")
+}
+
+fn matches_kind_filter(kind: str, has_kind_filter: bool, kind_filters: Vec<string>) -> bool {
+    if !has_kind_filter {
+        return true
+    }
+    auto ki# = 0:usize
+    loop ki < kind_filters.len() {
+        if kind_filters.borrow(ki).as_str() == kind {
+            return true
+        }
+        ki = ki + 1:usize
+    }
+    return false
+}
+
+fn emit_java_inline_symbols(
+    stmts: Vec<JavaInlineStmt>,
+    enclosing_scope: str,
+    enclosing_is_type: bool,
+    enclosing_is_record: bool,
+    inner_depth: usize,
+    cur_line: usize,
+    statement_indent: usize,
+    has_kind_filter: bool,
+    kind_filters: Vec<string>,
+    has_max_syms: bool,
+    max_syms_val: usize,
+    has_max_bytes: bool,
+    max_bytes_val: usize,
+    all_symbols#: Vec<SymbolRecord>,
+    open_stack#: Vec<OpenSymbolEntry>,
+    approx_bytes_accum#: usize,
+    truncated#: bool,
+    term_reason#: string,
+    has_degraded#: bool,
+    degraded_reason_str#: string
+) {
+    auto idx# = 0:usize
+    loop idx < stmts.len() {
+        auto &stmt = stmts.borrow(idx)
+        auto st = stmt.text.as_str()
+        auto s_ident# = extract_declared_identifier_with_dialect(st, LexicalDialect::Java)
+        auto s_kind# = string::new()
+        auto is_compact# = false
+        if s_ident.len() > 0:usize {
+            auto sk_raw = classify_symbol_kind_with_dialect(st, LexicalDialect::Java)
+            s_kind = cede sk_raw
+        } else if enclosing_is_record && is_java_compact_constructor(st, enclosing_scope) {
+            s_ident = string::from(enclosing_scope)
+            s_kind = string::from("constructor")
+            is_compact = true
+        }
+
+        if s_ident.len() > 0:usize {
+            auto valid_ctor = !(s_kind.as_str() == "constructor" && !(enclosing_is_type && s_ident.as_str() == enclosing_scope))
+            if valid_ctor {
+                auto sym_idx_opt# = Option<usize>::None
+                if matches_kind_filter(s_kind.as_str(), has_kind_filter, kind_filters) {
+                    if has_max_syms && all_symbols.len() >= max_syms_val {
+                        truncated = true
+                        term_reason = string::from("max_symbols")
+                        has_degraded = true
+                        if degraded_reason_str.len() == 0:usize {
+                            degraded_reason_str = string::from("scan_truncated")
+                        }
+                        break
+                    }
+                    auto r_end# = Option<usize>::None
+                    auto r_rel# = string::from("unknown")
+                    if stmt.closed {
+                        r_end = Option<usize>::Some(cur_line)
+                        r_rel = string::from("observed_close")
+                    }
+                    auto d_str# = string::from(st.trim())
+                    if d_str.as_str().ends_with("{") {
+                        d_str = string::from(d_str.as_str().substr(0, d_str.len() - 1:usize).trim())
+                    }
+                    if d_str.len() > 100:usize {
+                        auto dcut = utf8_truncate_len(d_str.as_str(), 97:usize)
+                        d_str = string::from(d_str.as_str().substr(0, dcut))
+                        d_str#.push_str("...")
+                    }
+                    auto sym_idx = all_symbols.len()
+                    sym_idx_opt = Option<usize>::Some(sym_idx)
+                    all_symbols#.push(SymbolRecord(
+                        name = s_ident.clone(),
+                        kind = s_kind.clone(),
+                        line = cur_line,
+                        range_start = cur_line,
+                        range_end = r_end,
+                        scope = string::from(enclosing_scope),
+                        detail = cede d_str,
+                        range_reliability = cede r_rel
+                    ))
+                    approx_bytes_accum = approx_bytes_accum + 120:usize + s_ident.len() + enclosing_scope.len
+                    if has_max_bytes && approx_bytes_accum >= max_bytes_val {
+                        truncated = true
+                        term_reason = string::from("max_result_bytes")
+                        has_degraded = true
+                        if degraded_reason_str.len() == 0:usize {
+                            degraded_reason_str = string::from("scan_truncated")
+                        }
+                        break
+                    }
+                }
+                if !stmt.closed && (is_compact || is_scope_declaration_with_dialect(st, LexicalDialect::Java)) {
+                    open_stack#.push(OpenSymbolEntry(
+                        symbol_index = sym_idx_opt,
+                        name = cede s_ident,
+                        delimiter = BlockDelimiter::Brace,
+                        depth = inner_depth,
+                        indent = statement_indent,
+                        line = cur_line,
+                        body_opened = stmt.opened_brace,
+                        is_type = is_type_symbol_kind(s_kind.as_str()),
+                        is_record = (s_kind.as_str() == "record")
+                    ))
+                }
+            }
+        }
+        idx = idx + 1:usize
+    }
+}
+
 fn pop_closed_open_symbols(
     open_stack#: Vec<OpenSymbolEntry>,
     all_symbols#: Vec<SymbolRecord>,
@@ -111,7 +246,9 @@ fn pop_closed_open_symbols(
                         if !top.body_opened {
                             if lex.depth_after_brace < top.depth {
                                 should_pop = true
-                                mark_degraded = true
+                                if !(lex.depth_after_paren == 0:usize && ends_with_semicolon_before_brace(lex.code_text.as_str())) {
+                                    mark_degraded = true
+                                }
                             } else if lex.depth_after_brace == top.depth && lex.depth_after_paren == 0:usize && lex.code_text.as_str().trim().ends_with(";") {
                                 should_pop = true
                             } else if lex.has_top_brace_opener {
@@ -406,6 +543,19 @@ pub fn outline_symbols_file(opts: SymbolsOptions) -> Result<SymbolsResult, strin
     auto total_lines# = 0:usize
     auto total_input_bytes# = 0:usize
     auto approx_bytes_accum# = 0:usize
+    auto has_kind_filter# = false
+    auto kind_filters# = Vec<string>::new()
+    match opts.kinds {
+        auto Option<Vec<string>>::Some(&klist) => {
+            has_kind_filter = true
+            auto ki# = 0:usize
+            loop ki < klist.len() {
+                kind_filters#.push(klist.borrow(ki).clone())
+                ki = ki + 1:usize
+            }
+        }
+        auto Option<Vec<string>>::None => {}
+    }
 
     unsafe {
         auto *mode_ptr = &mode_buf[0] as *char
@@ -784,6 +934,11 @@ pub fn outline_symbols_file(opts: SymbolsOptions) -> Result<SymbolsResult, strin
                             }
                         }
 
+                        auto primary_name = ident.clone()
+                        auto primary_kind = kind.clone()
+                        auto primary_is_type = is_type_symbol_kind(kind.as_str())
+                        auto primary_is_record = (kind.as_str() == "record")
+
                         if !is_self_closed && (is_compact_ctor || is_scope_declaration_with_dialect(active_decl_text, dialect)) {
                             auto d_val# = lex.depth_before_brace
                             if delim == BlockDelimiter::Paren {
@@ -804,9 +959,72 @@ pub fn outline_symbols_file(opts: SymbolsOptions) -> Result<SymbolsResult, strin
                                 indent = lex.statement_indent,
                                 line = decl_start_line,
                                 body_opened = opened,
-                                is_type = is_type_symbol_kind(kind.as_str()),
-                                is_record = (kind.as_str() == "record")
+                                is_type = primary_is_type,
+                                is_record = primary_is_record
                             ))
+                        }
+
+                        if dialect == LexicalDialect::Java && !truncated {
+                            if primary_is_type {
+                                auto inline_body = extract_java_inline_type_body(active_decl_text)
+                                if inline_body.len() > 0:usize {
+                                    auto stmts = split_java_inline_statements(inline_body.as_str())
+                                    emit_java_inline_symbols(
+                                        stmts,
+                                        primary_name.as_str(),
+                                        true,
+                                        primary_is_record,
+                                        lex.depth_before_brace + 1:usize,
+                                        cur_line,
+                                        lex.statement_indent,
+                                        has_kind_filter,
+                                        kind_filters,
+                                        has_max_syms,
+                                        max_syms_val,
+                                        has_max_bytes,
+                                        max_bytes_val,
+                                        all_symbols#,
+                                        open_stack#,
+                                        approx_bytes_accum#,
+                                        truncated#,
+                                        term_reason#,
+                                        has_degraded#,
+                                        degraded_reason_str#
+                                    )
+                                }
+                            } else if is_self_closed && (primary_kind.as_str() == "method" || primary_kind.as_str() == "constructor") {
+                                auto inline_tail = extract_java_inline_sibling_tail(active_decl_text)
+                                if inline_tail.len() > 0:usize {
+                                    auto stmts = split_java_inline_statements(inline_tail.as_str())
+                                    emit_java_inline_symbols(
+                                        stmts,
+                                        scope_name.as_str(),
+                                        in_java_type_member,
+                                        top_is_record,
+                                        lex.depth_before_brace,
+                                        cur_line,
+                                        lex.statement_indent,
+                                        has_kind_filter,
+                                        kind_filters,
+                                        has_max_syms,
+                                        max_syms_val,
+                                        has_max_bytes,
+                                        max_bytes_val,
+                                        all_symbols#,
+                                        open_stack#,
+                                        approx_bytes_accum#,
+                                        truncated#,
+                                        term_reason#,
+                                        has_degraded#,
+                                        degraded_reason_str#
+                                    )
+                                }
+                            }
+                            if truncated {
+                                cursor = cursor + nl_pos + 1
+                                cur_line = cur_line + 1
+                                break
+                            }
                         }
                     }
                 }
@@ -952,6 +1170,19 @@ pub fn outline_symbols_lines(
     auto unclosed_line# = Option<usize>::None
     auto total_lines = lines.len()
     auto approx_bytes_accum# = 0:usize
+    auto has_kind_filter# = false
+    auto kind_filters# = Vec<string>::new()
+    match kinds {
+        auto Option<Vec<string>>::Some(&klist) => {
+            has_kind_filter = true
+            auto ki# = 0:usize
+            loop ki < klist.len() {
+                kind_filters#.push(klist.borrow(ki).clone())
+                ki = ki + 1:usize
+            }
+        }
+        auto Option<Vec<string>>::None => {}
+    }
 
     auto line_idx# = 0:usize
     loop line_idx < total_lines {
@@ -1251,6 +1482,11 @@ pub fn outline_symbols_lines(
                     }
                 }
 
+                auto primary_name = ident.clone()
+                auto primary_kind = kind.clone()
+                auto primary_is_type = is_type_symbol_kind(kind.as_str())
+                auto primary_is_record = (kind.as_str() == "record")
+
                 if !is_self_closed && (is_compact_ctor || is_scope_declaration_with_dialect(active_decl_text, dialect)) {
                     auto d_val# = lex.depth_before_brace
                     if delim == BlockDelimiter::Paren {
@@ -1271,9 +1507,70 @@ pub fn outline_symbols_lines(
                         indent = lex.statement_indent,
                         line = decl_start_line,
                         body_opened = opened,
-                        is_type = is_type_symbol_kind(kind.as_str()),
-                        is_record = (kind.as_str() == "record")
+                        is_type = primary_is_type,
+                        is_record = primary_is_record
                     ))
+                }
+
+                if dialect == LexicalDialect::Java && !truncated {
+                    if primary_is_type {
+                        auto inline_body = extract_java_inline_type_body(active_decl_text)
+                        if inline_body.len() > 0:usize {
+                            auto stmts = split_java_inline_statements(inline_body.as_str())
+                            emit_java_inline_symbols(
+                                stmts,
+                                primary_name.as_str(),
+                                true,
+                                primary_is_record,
+                                lex.depth_before_brace + 1:usize,
+                                cur_line,
+                                lex.statement_indent,
+                                has_kind_filter,
+                                kind_filters,
+                                has_max_syms,
+                                max_syms_val,
+                                has_max_bytes,
+                                max_bytes_val,
+                                all_symbols#,
+                                open_stack#,
+                                approx_bytes_accum#,
+                                truncated#,
+                                term_reason#,
+                                has_degraded#,
+                                degraded_reason_str#
+                            )
+                        }
+                    } else if is_self_closed && (primary_kind.as_str() == "method" || primary_kind.as_str() == "constructor") {
+                        auto inline_tail = extract_java_inline_sibling_tail(active_decl_text)
+                        if inline_tail.len() > 0:usize {
+                            auto stmts = split_java_inline_statements(inline_tail.as_str())
+                            emit_java_inline_symbols(
+                                stmts,
+                                scope_name.as_str(),
+                                in_java_type_member,
+                                top_is_record,
+                                lex.depth_before_brace,
+                                cur_line,
+                                lex.statement_indent,
+                                has_kind_filter,
+                                kind_filters,
+                                has_max_syms,
+                                max_syms_val,
+                                has_max_bytes,
+                                max_bytes_val,
+                                all_symbols#,
+                                open_stack#,
+                                approx_bytes_accum#,
+                                truncated#,
+                                term_reason#,
+                                has_degraded#,
+                                degraded_reason_str#
+                            )
+                        }
+                    }
+                    if truncated {
+                        break
+                    }
                 }
             }
         }

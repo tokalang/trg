@@ -728,6 +728,87 @@ interface AsyncRepo {
             proc.wait(timeout=5)
 
 
+def test_inline_declarations_and_contextual_keywords():
+    with tempfile.TemporaryDirectory() as tmpdir:
+        tmp = pathlib.Path(tmpdir)
+
+        # 1. Remaining.java patterns + multi-line wrapped inline interface + inline class with fields + yield statement
+        rem = tmp / "Remaining.java"
+        rem.write_text("""class Remaining {
+    interface Gate { boolean check(int id); }
+    @FunctionalInterface interface Window { String reason(int code); }
+    int first(){return 1;} int second(){return 2;} int third(){return 3;}
+    static class Item { Item(int id) {} }
+    private static final class Outcome { final long when; final String key; Outcome(long when, String key) { this.when = when; this.key = key; } }
+    public boolean permits(int id) {
+        int val = switch (id) { default -> { yield 1; } };
+        return val > 0;
+    }
+    public String yield(int n) {
+        return String.valueOf(n);
+    }
+    interface ManagedRows { String move(String base, String dest,
+        String extra); }
+    public boolean allows(int id) {
+        return id > 0;
+    }
+}
+""")
+        r_sym = run_trg(["symbols", str(rem), "--json"])
+        assert r_sym.returncode == 0, r_sym.stderr
+        syms = json.loads(r_sym.stdout)
+        by_key = {(s["scope"], s["name"], s["kind"]): s for s in syms}
+
+        # Inline interfaces + their methods
+        assert by_key[("Remaining", "Gate", "interface")]["range"] == [2, 2], by_key
+        assert by_key[("Gate", "check", "method")]["range"] == [2, 2], by_key
+        assert by_key[("Remaining", "Window", "interface")]["range"] == [3, 3], by_key
+        assert by_key[("Window", "reason", "method")]["range"] == [3, 3], by_key
+
+        # Same-line sibling methods
+        assert by_key[("Remaining", "first", "method")]["range"] == [4, 4], by_key
+        assert by_key[("Remaining", "second", "method")]["range"] == [4, 4], by_key
+        assert by_key[("Remaining", "third", "method")]["range"] == [4, 4], by_key
+
+        # Inline class + constructor (even after inline fields)
+        assert by_key[("Remaining", "Item", "class")]["range"] == [5, 5], by_key
+        assert by_key[("Item", "Item", "constructor")]["range"] == [5, 5], by_key
+        assert by_key[("Remaining", "Outcome", "class")]["range"] == [6, 6], by_key
+        assert by_key[("Outcome", "Outcome", "constructor")]["range"] == [6, 6], by_key
+
+        # Contextual keyword method names (permits, yield) without leaking yield statements
+        assert by_key[("Remaining", "permits", "method")]["range"] == [7, 10], by_key
+        assert by_key[("Remaining", "yield", "method")]["range"] == [11, 13], by_key
+
+        # Multi-line wrapped inline interface method closed cleanly with ';' before '}'
+        assert by_key[("Remaining", "ManagedRows", "interface")]["range"] == [14, 15], by_key
+        assert by_key[("ManagedRows", "move", "method")]["range"] == [14, 15], by_key
+        assert by_key[("Remaining", "allows", "method")]["range"] == [16, 18], by_key
+
+        # Ensure view --symbol permits works cleanly (NO false DEFINITELY_NOT_FOUND)
+        r_view_p = run_trg(["view", str(rem), "--symbol", "permits"])
+        assert r_view_p.returncode == 0, r_view_p.stderr
+        assert "[boundary: VERIFIED]" in r_view_p.stdout, r_view_p.stdout
+        assert "public boolean permits(int id)" in r_view_p.stdout, r_view_p.stdout
+
+        # Ensure view --symbol Gate::check works
+        r_view_gc = run_trg(["view", str(rem), "--symbol", "Gate::check"])
+        assert r_view_gc.returncode == 0, r_view_gc.stderr
+        assert "[boundary: VERIFIED]" in r_view_gc.stdout, r_view_gc.stdout
+
+        # Ensure MCP trg_symbols reports verified parser_integrity & observed_close
+        proc, call = mcp_session()
+        try:
+            r_mcp = call("tools/call", {"name": "trg_symbols", "arguments": {"path": str(rem), "format": "json"}}, 2)
+            sc = r_mcp["result"]["structuredContent"]
+            assert sc["parser_integrity"] == "verified", sc
+            mv = [s for s in sc["symbols"] if s["name"] == "move"][0]
+            assert mv["range"] == [14, 15], mv
+        finally:
+            proc.stdin.close()
+            proc.wait(timeout=5)
+
+
 def main():
     print(f"Running First-Class Java Support qualification suite using: {TRG_BIN}")
     test_file_type_registration_and_filter()
@@ -744,6 +825,8 @@ def main():
     print("  [PASS] test_multiline_empty_braces_and_header_block_view")
     test_multiline_return_type_compact_ctor_and_utf8_json()
     print("  [PASS] test_multiline_return_type_compact_ctor_and_utf8_json")
+    test_inline_declarations_and_contextual_keywords()
+    print("  [PASS] test_inline_declarations_and_contextual_keywords")
     print("ALL test_java_symbols.py tests PASSED successfully!")
 
 

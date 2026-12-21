@@ -968,14 +968,22 @@ fn is_java_all_upper(s: str) -> bool {
     return has_alpha
 }
 
-fn is_java_banned_kw(w: str) -> bool {
+fn is_java_reserved_kw(w: str) -> bool {
     return w == "if" || w == "else" || w == "for" || w == "while" || w == "do" ||
            w == "switch" || w == "try" || w == "catch" || w == "finally" || w == "case" ||
            w == "return" || w == "throw" || w == "throws" || w == "new" || w == "package" ||
-           w == "import" || w == "assert" || w == "yield" || w == "this" || w == "super" ||
+           w == "import" || w == "assert" || w == "this" || w == "super" ||
            w == "synchronized" || w == "break" || w == "continue" || w == "goto" ||
-           w == "const" || w == "extends" || w == "implements" || w == "permits" ||
-           w == "instanceof" || w == "default"
+           w == "const" || w == "extends" || w == "implements" ||
+           w == "instanceof" || w == "default" ||
+           w == "class" || w == "interface" || w == "enum" ||
+           w == "public" || w == "private" || w == "protected" ||
+           w == "static" || w == "final" || w == "abstract" ||
+           w == "native" || w == "strictfp" || w == "transient" || w == "volatile"
+}
+
+fn is_java_banned_kw(w: str) -> bool {
+    return is_java_reserved_kw(w) || w == "yield" || w == "permits"
 }
 
 fn java_starts_with_kw(s: str, kw: str) -> bool {
@@ -1385,7 +1393,7 @@ fn parse_java_declaration(line: str) -> JavaDeclParse {
         if ret_tok.len == 0:usize || !is_java_ident_start(ret_tok.byte_at(0)) || is_java_banned_kw(ret_tok) {
             return make_empty_java_decl()
         }
-        if !is_plain_java_ident(name_tok) || is_java_banned_kw(name_tok) {
+        if !is_plain_java_ident(name_tok) || is_java_reserved_kw(name_tok) {
             return make_empty_java_decl()
         }
         if close_paren_opt.is_some() {
@@ -1743,6 +1751,136 @@ pub fn is_java_pending_header_prefix(line: str) -> bool {
         return true
     }
     return false
+}
+
+pub shape JavaInlineStmt (
+    text: string,
+    closed: bool,
+    opened_brace: bool
+)
+
+pub fn extract_java_inline_type_body(decl_text: str) -> string {
+    auto p_d# = 0:usize
+    auto open_b_opt# = Option<usize>::None
+    auto i# = 0:usize
+    loop i < decl_text.len {
+        auto ch = decl_text.byte_at(i)
+        if ch == ('(' as char) {
+            p_d = p_d + 1:usize
+        } else if ch == (')' as char) {
+            if p_d > 0:usize { p_d = p_d - 1:usize }
+        } else if p_d == 0:usize && ch == ('{' as char) {
+            open_b_opt = Option<usize>::Some(i)
+            break
+        }
+        i = i + 1:usize
+    }
+    if open_b_opt.is_none() {
+        return string::new()
+    }
+    auto start_pos = open_b_opt.unwrap() + 1:usize
+    if start_pos >= decl_text.len {
+        return string::new()
+    }
+    auto b_d# = 1:usize
+    auto end_pos# = decl_text.len
+    i = start_pos
+    loop i < decl_text.len {
+        auto ch = decl_text.byte_at(i)
+        if ch == ('{' as char) {
+            b_d = b_d + 1:usize
+        } else if ch == ('}' as char) {
+            if b_d > 0:usize { b_d = b_d - 1:usize }
+            if b_d == 0:usize {
+                end_pos = i
+                break
+            }
+        }
+        i = i + 1:usize
+    }
+    return string::from(decl_text.substr(start_pos, end_pos - start_pos).trim())
+}
+
+pub fn extract_java_inline_sibling_tail(decl_text: str) -> string {
+    auto p_d# = 0:usize
+    auto b_d# = 0:usize
+    auto saw_brace# = false
+    auto cut_pos# = decl_text.len
+    auto i# = 0:usize
+    loop i < decl_text.len {
+        auto ch = decl_text.byte_at(i)
+        if ch == ('(' as char) {
+            p_d = p_d + 1:usize
+        } else if ch == (')' as char) {
+            if p_d > 0:usize { p_d = p_d - 1:usize }
+        } else if p_d == 0:usize {
+            if ch == ('{' as char) {
+                saw_brace = true
+                b_d = b_d + 1:usize
+            } else if ch == ('}' as char) {
+                if b_d > 0:usize { b_d = b_d - 1:usize }
+                if saw_brace && b_d == 0:usize {
+                    cut_pos = i + 1:usize
+                    break
+                }
+            } else if ch == (';' as char) && b_d == 0:usize {
+                cut_pos = i + 1:usize
+                break
+            }
+        }
+        i = i + 1:usize
+    }
+    if cut_pos >= decl_text.len {
+        return string::new()
+    }
+    return string::from(decl_text.substr(cut_pos, decl_text.len - cut_pos).trim())
+}
+
+pub fn split_java_inline_statements(body: str) -> Vec<JavaInlineStmt> {
+    auto stmts# = Vec<JavaInlineStmt>::new()
+    auto start# = 0:usize
+    auto b_d# = 0:usize
+    auto p_d# = 0:usize
+    auto saw_brace# = false
+    auto i# = 0:usize
+    loop i < body.len {
+        auto ch = body.byte_at(i)
+        if ch == ('(' as char) {
+            p_d = p_d + 1:usize
+        } else if ch == (')' as char) {
+            if p_d > 0:usize { p_d = p_d - 1:usize }
+        } else if p_d == 0:usize {
+            if ch == ('{' as char) {
+                saw_brace = true
+                b_d = b_d + 1:usize
+            } else if ch == ('}' as char) {
+                if b_d > 0:usize { b_d = b_d - 1:usize }
+                if saw_brace && b_d == 0:usize {
+                    auto seg = body.substr(start, (i + 1:usize) - start).trim()
+                    if seg.len > 0:usize {
+                        stmts#.push(JavaInlineStmt(text = string::from(seg), closed = true, opened_brace = true))
+                    }
+                    start = i + 1:usize
+                    saw_brace = false
+                }
+            } else if ch == (';' as char) && b_d == 0:usize {
+                auto seg = body.substr(start, (i + 1:usize) - start).trim()
+                if seg.len > 0:usize {
+                    stmts#.push(JavaInlineStmt(text = string::from(seg), closed = true, opened_brace = saw_brace))
+                }
+                start = i + 1:usize
+                saw_brace = false
+            }
+        }
+        i = i + 1:usize
+    }
+    if start < body.len {
+        auto tail = body.substr(start, body.len - start).trim()
+        if tail.len > 0:usize {
+            stmts#.push(JavaInlineStmt(text = string::from(tail), closed = false, opened_brace = (b_d > 0:usize)))
+        }
+    }
+    return cede stmts
 }
 
 pub fn extract_declared_identifier(line: str) -> string {
@@ -2296,16 +2434,28 @@ pub fn is_decorator_or_attr_line(line: str) -> bool {
     if trimmed.len == 0 {
         return false
     }
-    if trimmed.starts_with("@interface") {
-        if trimmed.len == 10:usize {
-            return false
+    if trimmed.starts_with("@") {
+        if trimmed.starts_with("@interface") {
+            if trimmed.len == 10:usize {
+                return false
+            }
+            auto next_c = trimmed.byte_at(10:usize)
+            if next_c == (' ' as char) || next_c == ('\t' as char) || next_c == ('{' as char) {
+                return false
+            }
         }
-        auto next_c = trimmed.byte_at(10:usize)
-        if next_c == (' ' as char) || next_c == ('\t' as char) || next_c == ('{' as char) {
-            return false
+        auto after_opt = skip_java_inline_annotations(trimmed, 0:usize)
+        if after_opt.is_some() {
+            auto pos = after_opt.unwrap()
+            auto rem = trimmed.substr(pos, trimmed.len - pos).trim()
+            if rem.len > 0:usize && !rem.starts_with("//") && !rem.starts_with("/*") &&
+               !rem.starts_with("#") && !rem.starts_with("[") && !rem.starts_with("\\") {
+                return false
+            }
         }
+        return true
     }
-    return trimmed.starts_with("@") || trimmed.starts_with("#[")
+    return trimmed.starts_with("#[")
 }
 
 pub fn is_multiline_decorator_closer(line: str) -> bool {
