@@ -1,8 +1,8 @@
 // Context ring buffer and syntactic block context calculation for trg.
 import std/vec::{Vec}
 import src/unsafe_owned_vec::{UnsafeOwnedVec}
-import src/types::{LogicalLine, SyntaxFamily, InternedRecord, BlockDelimiter}
-import src/syntax::{is_decorator_or_attr_line}
+import src/types::{LogicalLine, SyntaxFamily, InternedRecord, BlockDelimiter, LexicalDialect}
+import src/syntax::{is_decorator_or_attr_line, snap_java_annotation_start_slice}
 
 pub shape BeforeRing (
     lines: Vec<LogicalLine>,
@@ -73,7 +73,8 @@ pub fn calculate_block_context_start(
     cur_indent: usize,
     match_is_def: bool,
     target_depth#: usize,
-    target_indent#: usize
+    target_indent#: usize,
+    dialect: LexicalDialect
 ) -> usize {
     auto num_ring = count
     if num_ring == 0 {
@@ -136,6 +137,23 @@ pub fn calculate_block_context_start(
         }
     }
 
+    if dialect == LexicalDialect::Java {
+        if emit_start_idx > 0:usize {
+            auto lo# = 0:usize
+            if emit_start_idx > 40:usize {
+                lo = emit_start_idx - 40:usize
+            }
+            auto tmp_lines# = Vec<string>::new()
+            auto k# = lo
+            loop k < emit_start_idx {
+                auto real_k = (head + k) % capacity
+                tmp_lines#.push(lines.borrow(real_k).text.clone())
+                k = k + 1:usize
+            }
+            auto snapped = snap_java_annotation_start_slice(emit_start_idx + 1:usize, lo + 1:usize, tmp_lines)
+            emit_start_idx = snapped - 1:usize
+        }
+    } else {
     // Snap upwards over preceding decorator / attribute lines (with empty line hard-stop)
     auto cur_snap# = emit_start_idx
     loop cur_snap > 0 {
@@ -189,6 +207,7 @@ pub fn calculate_block_context_start(
         break
     }
     emit_start_idx = cur_snap
+    }
 
     // Enforce before_context as minimum
     if before_context > 0 && num_ring > before_context {

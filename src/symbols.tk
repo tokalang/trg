@@ -38,7 +38,8 @@ import src/syntax::{
     JavaInlineStmt,
     extract_java_inline_type_body,
     extract_java_inline_sibling_tail,
-    split_java_inline_statements
+    split_java_inline_statements,
+    snap_java_annotation_start_slice
 }
 import src/printer::{u64_to_string, json_escape}
 import src/parse::{parse_usize_strict, parse_size_bytes_strict}
@@ -412,8 +413,12 @@ fn extract_go_receiver_type(line: str) -> string {
 fn snap_symbol_start_decorators(
     decl_line: usize,
     first_stored_line: usize,
-    recent_lines: Vec<string>
+    recent_lines: Vec<string>,
+    dialect: LexicalDialect
 ) -> usize {
+    if dialect == LexicalDialect::Java {
+        return snap_java_annotation_start_slice(decl_line, first_stored_line, recent_lines)
+    }
     auto cur_snap# = decl_line
     loop cur_snap > first_stored_line {
         auto check_line_no = cur_snap - 1:usize
@@ -867,7 +872,7 @@ pub fn outline_symbols_file(opts: SymbolsOptions) -> Result<SymbolsResult, strin
                                 break
                             }
 
-                            auto range_s = snap_symbol_start_decorators(decl_start_line, first_stored_line, recent_lines)
+                            auto range_s = snap_symbol_start_decorators(decl_start_line, first_stored_line, recent_lines, dialect)
                             auto r_end# = Option<usize>::None
                             auto r_rel# = string::from("unknown")
                             if kind == "type" {
@@ -1421,7 +1426,7 @@ pub fn outline_symbols_lines(
                         break
                     }
 
-                    auto range_s = snap_symbol_start_decorators(decl_start_line, first_stored_line, recent_lines)
+                    auto range_s = snap_symbol_start_decorators(decl_start_line, first_stored_line, recent_lines, dialect)
                     auto r_end# = Option<usize>::None
                     auto r_rel# = string::from("unknown")
                     if kind == "type" {

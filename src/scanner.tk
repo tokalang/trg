@@ -529,7 +529,8 @@ fn process_logical_line(
                 cur_indent,
                 is_def,
                 target_depth#,
-                target_indent#
+                target_indent#,
+                detect_lexical_dialect(resolved_path.display_path.as_str())
             )
             state.block_target_depth = target_depth
             state.block_target_indent = target_indent

@@ -940,6 +940,163 @@ def test_anonymous_and_local_exclusion_contract():
         }, gsyms
 
 
+def test_java_annotation_start_snapping_boundaries():
+    with tempfile.TemporaryDirectory() as tmpdir:
+        tmp = pathlib.Path(tmpdir)
+        cases = tmp / "AnnotationCases.java"
+        cases.write_text("""@interface Reply {}
+@interface Handles { Class<?>[] value(); }
+
+class AnnotationCases {
+    @Override
+    /** example */
+    public String toString() { return "ok"; }
+
+    @SuppressWarnings("unused")
+    /**
+     * nested class docs
+     */
+    static class Nested {}
+
+    @Deprecated
+
+    void blankGap() {}
+
+    @Handles({IllegalArgumentException.class,
+              IllegalStateException.class}) @Reply
+    void firstHandler() {}
+
+    @Handles({
+        NullPointerException.class
+    }) @Reply
+    void secondHandler() {}
+}
+""")
+
+        r_sym = run_trg(["symbols", str(cases), "--json"])
+        assert r_sym.returncode == 0, r_sym.stderr
+        syms = {s["name"]: s for s in json.loads(r_sym.stdout)}
+        expected_cases = {
+            "AnnotationCases": (4, [4, 27]),
+            "toString": (7, [5, 7]),
+            "Nested": (13, [9, 13]),
+            "blankGap": (17, [15, 17]),
+            "firstHandler": (21, [19, 21]),
+            "secondHandler": (26, [23, 26]),
+        }
+        for name, (exp_line, exp_range) in expected_cases.items():
+            assert name in syms, f"missing {name}: {syms.keys()}"
+            assert syms[name]["line"] == exp_line, (name, syms[name])
+            assert syms[name]["range"] == exp_range, (name, syms[name])
+
+        # Verify view --symbol, view --block, --scope, and --block search agree
+        for name, (exp_line, exp_range) in expected_cases.items():
+            if name == "AnnotationCases":
+                continue
+            range_tag = f"L{exp_range[0]}-L{exp_range[1]}"
+            r_vs = run_trg(["view", str(cases), "--symbol", name])
+            assert r_vs.returncode == 0, (name, r_vs.stderr)
+            assert f"lines: {range_tag}]" in r_vs.stdout, (name, r_vs.stdout)
+
+            r_vb = run_trg(["view", f"{cases}:{exp_line}", "--block"])
+            assert r_vb.returncode == 0, (name, r_vb.stderr)
+            assert f"[block: {range_tag}]" in r_vb.stdout, (name, r_vb.stdout)
+
+            r_sc = run_trg(["-n", "--scope", "-F", f"{name}", str(cases)])
+            assert r_sc.returncode == 0, (name, r_sc.stderr)
+            assert f"[{name} {exp_range[0]}-{exp_range[1]}; confirmed]" in r_sc.stdout, (name, r_sc.stdout)
+
+            r_sb = run_trg(["--block", "-F", f"{name}", str(cases), "--json"])
+            assert r_sb.returncode == 0, (name, r_sb.stderr)
+            sb_lines = [json.loads(ln) for ln in r_sb.stdout.splitlines() if ln.strip()]
+            matches = [
+                obj["data"]
+                for obj in sb_lines
+                if obj.get("type") == "match" and obj["data"]["line_number"] == exp_line
+            ]
+            assert matches and matches[0]["block_range"] == exp_range, (name, matches)
+
+        # Controls.java negative & precision checks
+        controls = tmp / "Controls.java"
+        controls.write_text("""class Controls {
+    @Deprecated
+    void adjacent() {}
+
+    @SuppressWarnings({
+        "unchecked"
+    })
+    void multiline() {}
+
+    @Deprecated int previousField;
+    /** unrelated */
+    void afterField() {}
+
+    @Deprecated void previousMethod() {}
+
+    void afterMethod() {}
+
+    /** comment only @Deprecated */
+    void commentOnly() {}
+
+    @interface LocalAnnotation {}
+    void afterType() {}
+
+    /** docs before the actual annotation */
+    @Deprecated
+    void docsBefore() {}
+
+    @SuppressWarnings("unused")
+    void simpleArgs() {}
+}
+""")
+        r_ctrl = run_trg(["symbols", str(controls), "--json"])
+        assert r_ctrl.returncode == 0, r_ctrl.stderr
+        csyms = {s["name"]: s for s in json.loads(r_ctrl.stdout)}
+        expected_controls = {
+            "Controls": (1, [1, 30]),
+            "adjacent": (3, [2, 3]),
+            "multiline": (8, [5, 8]),
+            "afterField": (12, [12, 12]),
+            "previousMethod": (14, [14, 14]),
+            "afterMethod": (16, [16, 16]),
+            "commentOnly": (19, [19, 19]),
+            "LocalAnnotation": (21, [21, 21]),
+            "afterType": (22, [22, 22]),
+            "docsBefore": (26, [25, 26]),
+            "simpleArgs": (29, [28, 29]),
+        }
+        for name, (exp_line, exp_range) in expected_controls.items():
+            assert name in csyms, f"missing control {name}: {csyms.keys()}"
+            assert csyms[name]["line"] == exp_line, (name, csyms[name])
+            assert csyms[name]["range"] == exp_range, (name, csyms[name])
+
+        # Also check view --symbol, view --block, --scope, and --block search on controls
+        for name in ("adjacent", "multiline", "afterField", "afterMethod", "commentOnly", "afterType", "docsBefore", "simpleArgs"):
+            exp_line, exp_range = expected_controls[name]
+            range_tag = f"L{exp_range[0]}-L{exp_range[1]}"
+            r_vs = run_trg(["view", str(controls), "--symbol", name])
+            assert r_vs.returncode == 0, (name, r_vs.stderr)
+            assert f"lines: {range_tag}]" in r_vs.stdout, (name, r_vs.stdout)
+
+            r_vb = run_trg(["view", f"{controls}:{exp_line}", "--block"])
+            assert r_vb.returncode == 0, (name, r_vb.stderr)
+            assert f"[block: {range_tag}]" in r_vb.stdout, (name, r_vb.stdout)
+
+            r_sc = run_trg(["-n", "--scope", "-F", f"{name}(", str(controls)])
+            assert r_sc.returncode == 0, (name, r_sc.stderr)
+            assert f"[{name} {exp_range[0]}-{exp_range[1]}; confirmed]" in r_sc.stdout, (name, r_sc.stdout)
+
+            r_sb = run_trg(["--block", "-F", f"{name}(", str(controls), "--json"])
+            assert r_sb.returncode == 0, (name, r_sb.stderr)
+            sb_lines = [json.loads(ln) for ln in r_sb.stdout.splitlines() if ln.strip()]
+            matches = [
+                obj["data"]
+                for obj in sb_lines
+                if obj.get("type") == "match" and obj["data"]["line_number"] == exp_line
+            ]
+            assert matches and matches[0]["block_range"] == exp_range, (name, matches)
+
+
 def main():
     print(f"Running First-Class Java Support qualification suite using: {TRG_BIN}")
     test_file_type_registration_and_filter()
@@ -960,6 +1117,8 @@ def main():
     print("  [PASS] test_inline_declarations_and_contextual_keywords")
     test_anonymous_and_local_exclusion_contract()
     print("  [PASS] test_anonymous_and_local_exclusion_contract")
+    test_java_annotation_start_snapping_boundaries()
+    print("  [PASS] test_java_annotation_start_snapping_boundaries")
     print("ALL test_java_symbols.py tests PASSED successfully!")
 
 

@@ -21,7 +21,8 @@ import src/syntax::{
     check_is_runaway_definition_structured,
     check_is_self_closed_line,
     check_is_self_closed_structured,
-    is_decorator_or_attr_line
+    is_decorator_or_attr_line,
+    snap_java_annotation_start_slice
 }
 import src/symbols::{outline_symbols_lines, SymbolRecord}
 import src/printer::{u64_to_string, json_escape}
@@ -2947,8 +2948,12 @@ shape IndentStackFrame (
 fn snap_block_start_decorators(
     initial_start: usize,
     first_stored_line: usize,
-    before_ring: Vec<string>
+    before_ring: Vec<string>,
+    dialect: LexicalDialect
 ) -> usize {
+    if dialect == LexicalDialect::Java {
+        return snap_java_annotation_start_slice(initial_start, first_stored_line, before_ring)
+    }
     auto cur_snap# = initial_start
     loop cur_snap > first_stored_line {
         auto check_line_no = cur_snap - 1:usize
@@ -3138,8 +3143,12 @@ shape BlockDetectionResult (
 
 fn snap_block_start_decorators_lines(
     initial_start: usize,
-    lines: Vec<string>
+    lines: Vec<string>,
+    dialect: LexicalDialect
 ) -> usize {
+    if dialect == LexicalDialect::Java {
+        return snap_java_annotation_start_slice(initial_start, 1:usize, lines)
+    }
     auto cur_snap# = initial_start
     loop cur_snap > 1:usize {
         auto check_line_no = cur_snap - 1:usize
@@ -3322,7 +3331,7 @@ fn detect_block_range_for_lines(
                     }
                 }
             }
-            block_start = snap_block_start_decorators_lines(block_start, lines)
+            block_start = snap_block_start_decorators_lines(block_start, lines, dialect)
             if block_closed {
                 break
             }
@@ -3856,7 +3865,7 @@ fn execute_view_stream_block(
                             }
                         }
                     }
-                    block_start = snap_block_start_decorators(block_start, first_stored_line, before_ring)
+                    block_start = snap_block_start_decorators(block_start, first_stored_line, before_ring, dialect)
                     if block_closed {
                         early_stop = true
                         cursor = cursor + nl_pos + 1
@@ -4001,7 +4010,7 @@ fn execute_view_stream_block(
                         }
                     }
                 }
-                block_start = snap_block_start_decorators(block_start, first_stored_line, before_ring)
+                block_start = snap_block_start_decorators(block_start, first_stored_line, before_ring, dialect)
             } else if cur_line > target_line {
                 if cur_line <= target_line + max_block_cap {
                     after_lines#.push(string::from(pat_text))

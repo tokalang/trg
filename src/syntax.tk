@@ -2466,6 +2466,91 @@ pub fn is_multiline_decorator_closer(line: str) -> bool {
     return trimmed.ends_with(")") || trimmed.ends_with("]")
 }
 
+fn is_valid_java_annotation_span(
+    lines: Vec<string>,
+    start_idx: usize,
+    end_idx: usize
+) -> bool {
+    auto d# = DelimiterDepths::new()
+    auto comb# = string::from("")
+    auto i# = start_idx
+    loop i < end_idx {
+        auto &raw = lines.borrow(i)
+        auto lex = scan_line_lexical(raw.as_str(), d#, LexicalDialect::Java)
+        auto ct = lex.code_text.as_str().trim()
+        if ct.len > 0:usize {
+            if comb.len() > 0:usize {
+                comb#.push_str(" ")
+            }
+            comb#.push_str(ct)
+        }
+        i = i + 1:usize
+    }
+    if comb.len() == 0:usize || d.block_comment_depth != 0:usize || d.in_str || d.paren_depth != 0:usize || d.brace_depth != 0:usize || d.bracket_depth != 0:usize {
+        return false
+    }
+    match skip_java_inline_annotations(comb.as_str(), 0:usize) {
+        auto Option<usize>::Some(end_pos) => {
+            return end_pos == comb.len()
+        }
+        auto Option<usize>::None => {
+            return false
+        }
+    }
+}
+
+pub fn snap_java_annotation_start_slice(
+    decl_line: usize,
+    first_stored_line: usize,
+    recent_lines: Vec<string>
+) -> usize {
+    if decl_line <= first_stored_line {
+        return decl_line
+    }
+    auto end_idx = decl_line - first_stored_line
+    if end_idx == 0:usize || end_idx > recent_lines.len() {
+        return decl_line
+    }
+    auto win_start# = 0:usize
+    if end_idx > 40:usize {
+        win_start = end_idx - 40:usize
+    }
+    auto has_at# = false
+    auto k# = end_idx
+    loop k > win_start {
+        k = k - 1:usize
+        if recent_lines.borrow(k).as_str().index_of('@' as char).is_some() {
+            has_at = true
+            break
+        }
+    }
+    if !has_at {
+        return decl_line
+    }
+    auto best_idx# = end_idx
+    auto scan_idx# = end_idx
+    loop scan_idx > win_start {
+        scan_idx = scan_idx - 1:usize
+        auto &cand_raw = recent_lines.borrow(scan_idx)
+        if cand_raw.as_str().index_of('@' as char).is_none() {
+            continue
+        }
+        auto probe_d# = DelimiterDepths::new()
+        auto probe_lex = scan_line_lexical(cand_raw.as_str(), probe_d#, LexicalDialect::Java)
+        auto probe_trim = probe_lex.code_text.as_str().trim()
+        if probe_trim.len == 0:usize || !probe_trim.starts_with("@") {
+            continue
+        }
+        if probe_trim == "@interface" || probe_trim.starts_with("@interface ") || probe_trim.starts_with("@interface\t") {
+            continue
+        }
+        if is_valid_java_annotation_span(recent_lines, scan_idx, end_idx) {
+            best_idx = scan_idx
+        }
+    }
+    return first_stored_line + best_idx
+}
+
 pub fn classify_symbol_kind(line: str) -> string {
     return classify_symbol_kind_with_dialect(line, LexicalDialect::Toka)
 }
