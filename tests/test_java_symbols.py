@@ -590,6 +590,144 @@ public class C {
         assert "[block: L2-L5]" in r_kr_blk.stdout, r_kr_blk.stdout
 
 
+def test_multiline_return_type_compact_ctor_and_utf8_json():
+    with tempfile.TemporaryDirectory() as tmpdir:
+        tmp = pathlib.Path(tmpdir)
+
+        # 1. Multiline return type + method name, 3-line generic + @Override, interface method,
+        #    and Java record compact constructors (+ negative cases for multiline fields / static field)
+        demo = tmp / "Demo.java"
+        demo.write_text("""import java.util.Map;
+import java.util.List;
+
+class Demo {
+    private static final Map<String, Integer>
+            DEFAULT_MAP = Map.of();
+
+    @Override
+    private static Map<Integer, Map<String, Integer>>
+            loadValues(
+                    String name) {
+        return Map.of();
+    }
+
+    private static <T extends Comparable<T>>
+            List<T>
+            sortItems(List<T> items) {
+        return items;
+    }
+
+    record Pair(int id) {
+        static final Pair ZERO = new Pair(0);
+
+        public Pair {
+            if (id < 0) throw new IllegalArgumentException();
+        }
+    }
+
+    record Box(int v) {
+        Box {
+            if (v < 0) v = 0;
+        }
+    }
+
+    record Empty(int v) {
+        public Empty {}
+    }
+
+    record AllmanRec(int v) {
+        public AllmanRec
+        {
+            if (v < 0) v = 0;
+        }
+    }
+}
+
+interface AsyncRepo {
+    Map<String, List<Integer>>
+            fetchIndex(String key);
+}
+""")
+        r_sym = run_trg(["symbols", str(demo), "--json"])
+        assert r_sym.returncode == 0, r_sym.stderr
+        syms = json.loads(r_sym.stdout)
+        by_key = {(s["scope"], s["name"], s["kind"]): s for s in syms}
+
+        # Negative cases: multiline field & static record field must NOT be treated as methods/constructors
+        assert ("Demo", "DEFAULT_MAP", "method") not in by_key, by_key
+        assert ("Pair", "ZERO", "constructor") not in by_key, by_key
+
+        # Multiline return type + @Override decorator snapping
+        lv = by_key[("Demo", "loadValues", "method")]
+        assert lv["range"] == [8, 13], lv
+        assert "Map<Integer, Map<String, Integer>> loadValues(" in lv["detail"], lv
+
+        # 3-line generic + return type + method name
+        si = by_key[("Demo", "sortItems", "method")]
+        assert si["range"] == [15, 19], si
+
+        # Record compact constructors (public, package-private, single-line {}, Allman)
+        assert by_key[("Pair", "Pair", "constructor")]["range"] == [24, 26], by_key[("Pair", "Pair", "constructor")]
+        assert by_key[("Box", "Box", "constructor")]["range"] == [30, 32], by_key[("Box", "Box", "constructor")]
+        assert by_key[("Empty", "Empty", "constructor")]["range"] == [36, 36], by_key[("Empty", "Empty", "constructor")]
+        assert by_key[("AllmanRec", "AllmanRec", "constructor")]["range"] == [40, 43], by_key[("AllmanRec", "AllmanRec", "constructor")]
+
+        # Interface multiline return-type method terminated by ';'
+        fi = by_key[("AsyncRepo", "fetchIndex", "method")]
+        assert fi["range"] == [48, 49], fi
+
+        # View by symbol must succeed (no false DEFINITELY_NOT_FOUND)
+        r_view_lv = run_trg(["view", str(demo), "--symbol", "loadValues"])
+        assert r_view_lv.returncode == 0, r_view_lv.stderr
+        assert "[boundary: VERIFIED]" in r_view_lv.stdout, r_view_lv.stdout
+        assert "loadValues(" in r_view_lv.stdout, r_view_lv.stdout
+
+        # Disambiguation on record with compact constructor: bare name selects record; Pair::Pair selects ctor
+        r_view_pair = run_trg(["view", str(demo), "--symbol", "Pair"])
+        assert r_view_pair.returncode == 0, r_view_pair.stderr
+        assert "record Pair(int id)" in r_view_pair.stdout, r_view_pair.stdout
+
+        r_view_ctor = run_trg(["view", str(demo), "--symbol", "Pair::Pair"])
+        assert r_view_ctor.returncode == 0, r_view_ctor.stderr
+        assert "public Pair {" in r_view_ctor.stdout, r_view_ctor.stdout
+
+        # Scope & group-by-scope parity for multiline return-type and compact constructor
+        r_scope = run_trg(["-n", "--scope", "-F", "return Map.of();", str(demo)])
+        assert r_scope.returncode == 0, r_scope.stderr
+        assert "[loadValues 8-13; confirmed]" in r_scope.stdout, r_scope.stdout
+
+        r_grp = run_trg(["-n", "--group-by-scope", "-F", "IllegalArgumentException", str(demo)])
+        assert r_grp.returncode == 0, r_grp.stderr
+        assert "public Pair()" in r_grp.stdout, r_grp.stdout
+
+        # 2. UTF-8 multibyte detail truncation must produce valid UTF-8 JSON (CLI & MCP)
+        utf = tmp / "UtfSample.java"
+        utf.write_text('class UtfSample {\n    static String message() { return "x' + ('中文' * 30) + '🚀"; }\n}\n', encoding="utf-8")
+
+        r_utf_raw = subprocess.run([TRG_BIN, "symbols", str(utf), "--json"], capture_output=True)
+        assert r_utf_raw.returncode == 0, r_utf_raw.stderr.decode("utf-8", errors="replace")
+        utf_stdout = r_utf_raw.stdout.decode("utf-8", errors="strict")
+        utf_syms = json.loads(utf_stdout)
+        msg_sym = [s for s in utf_syms if s["name"] == "message"][0]
+        assert msg_sym["detail"].endswith("..."), msg_sym["detail"]
+        assert len(msg_sym["detail"].encode("utf-8")) <= 100, len(msg_sym["detail"].encode("utf-8"))
+
+        # MCP trg_symbols + trg_view parity on UTF-8 and multiline return type
+        proc, call = mcp_session()
+        try:
+            r_mcp_utf = call("tools/call", {"name": "trg_symbols", "arguments": {"path": str(utf), "format": "json"}}, 2)
+            mcp_utf = r_mcp_utf["result"]["structuredContent"]
+            assert len(mcp_utf["symbols"]) == 2, mcp_utf
+
+            r_mcp_lv = call("tools/call", {"name": "trg_view", "arguments": {"path": str(demo), "symbol": "loadValues", "format": "json"}}, 3)
+            mcp_lv = r_mcp_lv["result"]["structuredContent"]
+            assert mcp_lv["selection_status"] == "found", mcp_lv
+            assert mcp_lv["symbol"]["range_reliability"] == "observed_close", mcp_lv
+        finally:
+            proc.stdin.close()
+            proc.wait(timeout=5)
+
+
 def main():
     print(f"Running First-Class Java Support qualification suite using: {TRG_BIN}")
     test_file_type_registration_and_filter()
@@ -604,6 +742,8 @@ def main():
     print("  [PASS] test_block_fold_focus_def_first_and_code_only")
     test_multiline_empty_braces_and_header_block_view()
     print("  [PASS] test_multiline_empty_braces_and_header_block_view")
+    test_multiline_return_type_compact_ctor_and_utf8_json()
+    print("  [PASS] test_multiline_return_type_compact_ctor_and_utf8_json")
     print("ALL test_java_symbols.py tests PASSED successfully!")
 
 

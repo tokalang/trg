@@ -31,7 +31,10 @@ import src/syntax::{
     update_type_delimiters,
     line_has_trailing_type_continuation,
     line_has_leading_type_continuation,
-    is_declaration_or_boundary_line
+    is_declaration_or_boundary_line,
+    utf8_truncate_len,
+    is_java_compact_constructor,
+    is_java_pending_header_prefix
 }
 import src/printer::{u64_to_string, json_escape}
 import src/parse::{parse_usize_strict, parse_size_bytes_strict}
@@ -76,7 +79,8 @@ shape OpenSymbolEntry (
     indent: usize,
     line: usize,
     body_opened: bool,
-    is_type: bool
+    is_type: bool,
+    is_record: bool
 )
 
 fn is_type_symbol_kind(kind: str) -> bool {
@@ -389,6 +393,9 @@ pub fn outline_symbols_file(opts: SymbolsOptions) -> Result<SymbolsResult, strin
     auto active_type_delims# = TypeDelimiters::new()
     auto active_type_last_line# = 0:usize
     auto active_type_cand_end# = 0:usize
+    auto pending_java_hdr# = string::new()
+    auto pending_java_start_line# = 0:usize
+    auto pending_java_lines# = 0:usize
 
     auto read_err# = false
     auto truncated# = false
@@ -533,18 +540,109 @@ pub fn outline_symbols_file(opts: SymbolsOptions) -> Result<SymbolsResult, strin
                 if dialect == LexicalDialect::Java {
                     decl_text = lex.code_text.as_str()
                 }
+                auto in_java_type_member# = false
+                auto top_is_record# = false
+                auto top_record_name# = string::new()
+                if dialect == LexicalDialect::Java && !d.in_heredoc && lex.depth_before_paren == 0:usize && open_stack.len() > 0:usize {
+                    auto &top_f = open_stack.borrow(open_stack.len() - 1:usize)
+                    if top_f.is_type && top_f.body_opened && top_f.delimiter == BlockDelimiter::Brace && lex.depth_before_brace == top_f.depth + 1:usize {
+                        in_java_type_member = true
+                        if top_f.is_record {
+                            top_is_record = true
+                            top_record_name = top_f.name.clone()
+                        }
+                    }
+                }
+                auto dt_trim = decl_text.trim()
+                if !in_java_type_member || dt_trim.len == 0:usize {
+                    if pending_java_hdr.len() > 0:usize {
+                        pending_java_hdr = string::new()
+                        pending_java_start_line = 0:usize
+                        pending_java_lines = 0:usize
+                    }
+                }
+
                 auto ident# = string::new()
-                if !d.in_heredoc && !(dialect == LexicalDialect::Java && lex.depth_before_paren > 0:usize) {
+                auto kind_override# = string::new()
+                auto effective_decl_buf# = string::new()
+                auto decl_start_line# = cur_line
+                auto used_pending# = false
+                auto is_compact_ctor# = false
+
+                if in_java_type_member && dt_trim.len > 0:usize && pending_java_hdr.len() > 0:usize {
+                    auto combined# = pending_java_hdr.clone()
+                    combined#.push_str(" ")
+                    combined#.push_str(dt_trim)
+                    auto comb_ident = extract_declared_identifier_with_dialect(combined.as_str(), dialect)
+                    auto comb_kind = classify_symbol_kind_with_dialect(combined.as_str(), dialect)
+                    if comb_ident.len() > 0:usize && comb_kind.as_str() == "method" {
+                        ident = cede comb_ident
+                        kind_override = cede comb_kind
+                        effective_decl_buf = cede combined
+                        decl_start_line = pending_java_start_line
+                        used_pending = true
+                        pending_java_hdr = string::new()
+                        pending_java_start_line = 0:usize
+                        pending_java_lines = 0:usize
+                    } else if top_is_record && is_java_compact_constructor(combined.as_str(), top_record_name.as_str()) {
+                        ident = top_record_name.clone()
+                        kind_override = string::from("constructor")
+                        effective_decl_buf = cede combined
+                        decl_start_line = pending_java_start_line
+                        used_pending = true
+                        is_compact_ctor = true
+                        pending_java_hdr = string::new()
+                        pending_java_start_line = 0:usize
+                        pending_java_lines = 0:usize
+                    } else if pending_java_lines < 3:usize && lex.depth_after_brace == lex.depth_before_brace && lex.depth_after_paren == 0:usize && is_java_pending_header_prefix(combined.as_str()) {
+                        pending_java_hdr = cede combined
+                        pending_java_lines = pending_java_lines + 1:usize
+                        used_pending = true
+                    } else {
+                        pending_java_hdr = string::new()
+                        pending_java_start_line = 0:usize
+                        pending_java_lines = 0:usize
+                    }
+                }
+
+                if !used_pending && !d.in_heredoc && !(dialect == LexicalDialect::Java && lex.depth_before_paren > 0:usize) {
                     ident = extract_declared_identifier_with_dialect(decl_text, dialect)
+                    if ident.len() == 0:usize && in_java_type_member && dt_trim.len > 0:usize {
+                        if top_is_record && is_java_compact_constructor(decl_text, top_record_name.as_str()) {
+                            ident = top_record_name.clone()
+                            kind_override = string::from("constructor")
+                            is_compact_ctor = true
+                        } else if lex.depth_after_brace == lex.depth_before_brace && lex.depth_after_paren == 0:usize && is_java_pending_header_prefix(decl_text) {
+                            pending_java_hdr = string::from(dt_trim)
+                            pending_java_start_line = cur_line
+                            pending_java_lines = 1:usize
+                        }
+                    }
+                }
+                if ident.len() > 0 || lex.depth_after_brace != lex.depth_before_brace || lex.has_code_brace_closer {
+                    if pending_java_hdr.len() > 0:usize {
+                        pending_java_hdr = string::new()
+                        pending_java_start_line = 0:usize
+                        pending_java_lines = 0:usize
+                    }
                 }
                 if ident.len() > 0 {
-                    auto kind_raw = classify_symbol_kind_with_dialect(decl_text, dialect)
-                    auto kind# = cede kind_raw
+                    auto active_decl_text# = decl_text
+                    if used_pending {
+                        active_decl_text = effective_decl_buf.as_str()
+                    }
+                    auto kind# = string::new()
+                    if kind_override.len() > 0:usize {
+                        kind = cede kind_override
+                    } else {
+                        auto kind_raw = classify_symbol_kind_with_dialect(active_decl_text, dialect)
+                        kind = cede kind_raw
+                    }
                     auto skip_decl = (dialect == LexicalDialect::Java && kind.as_str() == "constructor" && !is_valid_java_constructor_in_stack(open_stack, ident.as_str()))
                     if !skip_decl {
                         auto scope_name# = string::new()
 
-                        auto stripped = strip_declaration_modifiers(decl_text)
+                        auto stripped = strip_declaration_modifiers(active_decl_text)
                         if stripped.starts_with("func ") {
                             auto recv = extract_go_receiver_type(stripped)
                             if recv.len() > 0 {
@@ -560,26 +658,29 @@ pub fn outline_symbols_file(opts: SymbolsOptions) -> Result<SymbolsResult, strin
                             }
                         }
 
-                        auto delim = detect_block_delimiter_with_dialect(decl_text, dialect)
+                        auto delim# = BlockDelimiter::Brace
+                        if !is_compact_ctor {
+                            delim = detect_block_delimiter_with_dialect(active_decl_text, dialect)
+                        }
                         auto is_self_closed# = false
                         auto self_closed_chk = check_is_self_closed_structured(delim, lex.depth_after_brace, lex.depth_after_paren, lex.depth_before_brace, lex.has_code_brace_closer, lex.has_code_paren_closer)
                         auto can_self_close = delim == BlockDelimiter::Paren || lex.has_top_brace_opener
                         if can_self_close && self_closed_chk {
                             is_self_closed = true
                         }
-                        auto arr_opt = find_arrow_function_pos(decl_text)
+                        auto arr_opt = find_arrow_function_pos(active_decl_text)
                         if arr_opt.is_some() {
                             auto arr_idx = arr_opt.unwrap()
-                            auto after_arr = decl_text.substr(arr_idx + 2:usize, decl_text.len - arr_idx - 2:usize).trim()
+                            auto after_arr = active_decl_text.substr(arr_idx + 2:usize, active_decl_text.len - arr_idx - 2:usize).trim()
                             if !after_arr.starts_with("{") {
                                 is_self_closed = true
                             }
                         }
-                        if is_single_line_type_alias(decl_text) {
+                        if is_single_line_type_alias(active_decl_text) {
                             is_self_closed = true
                         }
                         if kind == "type" {
-                            is_self_closed = is_single_line_type_alias(decl_text)
+                            is_self_closed = is_single_line_type_alias(active_decl_text)
                         }
 
                         auto sym_idx_opt# = Option<usize>::None
@@ -613,7 +714,7 @@ pub fn outline_symbols_file(opts: SymbolsOptions) -> Result<SymbolsResult, strin
                                 break
                             }
 
-                            auto range_s = snap_symbol_start_decorators(cur_line, first_stored_line, recent_lines)
+                            auto range_s = snap_symbol_start_decorators(decl_start_line, first_stored_line, recent_lines)
                             auto r_end# = Option<usize>::None
                             auto r_rel# = string::from("unknown")
                             if kind == "type" {
@@ -632,12 +733,17 @@ pub fn outline_symbols_file(opts: SymbolsOptions) -> Result<SymbolsResult, strin
                                 }
                             }
 
-                            auto detail_str# = string::from(pat_text.trim())
+                            auto detail_src# = pat_text.trim()
+                            if used_pending {
+                                detail_src = effective_decl_buf.as_str().trim()
+                            }
+                            auto detail_str# = string::from(detail_src)
                             if detail_str.as_str().ends_with("{") {
                                 detail_str = string::from(detail_str.as_str().substr(0, detail_str.len() - 1:usize).trim())
                             }
                             if detail_str.len() > 100:usize {
-                                detail_str = string::from(detail_str.as_str().substr(0, 97))
+                                auto dcut = utf8_truncate_len(detail_str.as_str(), 97:usize)
+                                detail_str = string::from(detail_str.as_str().substr(0, dcut))
                                 detail_str#.push_str("...")
                             }
 
@@ -646,7 +752,7 @@ pub fn outline_symbols_file(opts: SymbolsOptions) -> Result<SymbolsResult, strin
                             all_symbols#.push(SymbolRecord(
                                 name = ident.clone(),
                                 kind = kind.clone(),
-                                line = cur_line,
+                                line = decl_start_line,
                                 range_start = range_s,
                                 range_end = r_end,
                                 scope = scope_name.clone(),
@@ -678,7 +784,7 @@ pub fn outline_symbols_file(opts: SymbolsOptions) -> Result<SymbolsResult, strin
                             }
                         }
 
-                        if !is_self_closed && is_scope_declaration_with_dialect(decl_text, dialect) {
+                        if !is_self_closed && (is_compact_ctor || is_scope_declaration_with_dialect(active_decl_text, dialect)) {
                             auto d_val# = lex.depth_before_brace
                             if delim == BlockDelimiter::Paren {
                                 d_val = lex.depth_before_paren
@@ -696,9 +802,10 @@ pub fn outline_symbols_file(opts: SymbolsOptions) -> Result<SymbolsResult, strin
                                 delimiter = delim,
                                 depth = d_val,
                                 indent = lex.statement_indent,
-                                line = cur_line,
+                                line = decl_start_line,
                                 body_opened = opened,
-                                is_type = is_type_symbol_kind(kind.as_str())
+                                is_type = is_type_symbol_kind(kind.as_str()),
+                                is_record = (kind.as_str() == "record")
                             ))
                         }
                     }
@@ -834,6 +941,9 @@ pub fn outline_symbols_lines(
     auto active_type_delims# = TypeDelimiters::new()
     auto active_type_last_line# = 0:usize
     auto active_type_cand_end# = 0:usize
+    auto pending_java_hdr# = string::new()
+    auto pending_java_start_line# = 0:usize
+    auto pending_java_lines# = 0:usize
 
     auto truncated# = false
     auto term_reason# = string::from("completed")
@@ -903,18 +1013,109 @@ pub fn outline_symbols_lines(
         if dialect == LexicalDialect::Java {
             decl_text = lex.code_text.as_str()
         }
+        auto in_java_type_member# = false
+        auto top_is_record# = false
+        auto top_record_name# = string::new()
+        if dialect == LexicalDialect::Java && !d.in_heredoc && lex.depth_before_paren == 0:usize && open_stack.len() > 0:usize {
+            auto &top_f = open_stack.borrow(open_stack.len() - 1:usize)
+            if top_f.is_type && top_f.body_opened && top_f.delimiter == BlockDelimiter::Brace && lex.depth_before_brace == top_f.depth + 1:usize {
+                in_java_type_member = true
+                if top_f.is_record {
+                    top_is_record = true
+                    top_record_name = top_f.name.clone()
+                }
+            }
+        }
+        auto dt_trim = decl_text.trim()
+        if !in_java_type_member || dt_trim.len == 0:usize {
+            if pending_java_hdr.len() > 0:usize {
+                pending_java_hdr = string::new()
+                pending_java_start_line = 0:usize
+                pending_java_lines = 0:usize
+            }
+        }
+
         auto ident# = string::new()
-        if !d.in_heredoc && !(dialect == LexicalDialect::Java && lex.depth_before_paren > 0:usize) {
+        auto kind_override# = string::new()
+        auto effective_decl_buf# = string::new()
+        auto decl_start_line# = cur_line
+        auto used_pending# = false
+        auto is_compact_ctor# = false
+
+        if in_java_type_member && dt_trim.len > 0:usize && pending_java_hdr.len() > 0:usize {
+            auto combined# = pending_java_hdr.clone()
+            combined#.push_str(" ")
+            combined#.push_str(dt_trim)
+            auto comb_ident = extract_declared_identifier_with_dialect(combined.as_str(), dialect)
+            auto comb_kind = classify_symbol_kind_with_dialect(combined.as_str(), dialect)
+            if comb_ident.len() > 0:usize && comb_kind.as_str() == "method" {
+                ident = cede comb_ident
+                kind_override = cede comb_kind
+                effective_decl_buf = cede combined
+                decl_start_line = pending_java_start_line
+                used_pending = true
+                pending_java_hdr = string::new()
+                pending_java_start_line = 0:usize
+                pending_java_lines = 0:usize
+            } else if top_is_record && is_java_compact_constructor(combined.as_str(), top_record_name.as_str()) {
+                ident = top_record_name.clone()
+                kind_override = string::from("constructor")
+                effective_decl_buf = cede combined
+                decl_start_line = pending_java_start_line
+                used_pending = true
+                is_compact_ctor = true
+                pending_java_hdr = string::new()
+                pending_java_start_line = 0:usize
+                pending_java_lines = 0:usize
+            } else if pending_java_lines < 3:usize && lex.depth_after_brace == lex.depth_before_brace && lex.depth_after_paren == 0:usize && is_java_pending_header_prefix(combined.as_str()) {
+                pending_java_hdr = cede combined
+                pending_java_lines = pending_java_lines + 1:usize
+                used_pending = true
+            } else {
+                pending_java_hdr = string::new()
+                pending_java_start_line = 0:usize
+                pending_java_lines = 0:usize
+            }
+        }
+
+        if !used_pending && !d.in_heredoc && !(dialect == LexicalDialect::Java && lex.depth_before_paren > 0:usize) {
             ident = extract_declared_identifier_with_dialect(decl_text, dialect)
+            if ident.len() == 0:usize && in_java_type_member && dt_trim.len > 0:usize {
+                if top_is_record && is_java_compact_constructor(decl_text, top_record_name.as_str()) {
+                    ident = top_record_name.clone()
+                    kind_override = string::from("constructor")
+                    is_compact_ctor = true
+                } else if lex.depth_after_brace == lex.depth_before_brace && lex.depth_after_paren == 0:usize && is_java_pending_header_prefix(decl_text) {
+                    pending_java_hdr = string::from(dt_trim)
+                    pending_java_start_line = cur_line
+                    pending_java_lines = 1:usize
+                }
+            }
+        }
+        if ident.len() > 0 || lex.depth_after_brace != lex.depth_before_brace || lex.has_code_brace_closer {
+            if pending_java_hdr.len() > 0:usize {
+                pending_java_hdr = string::new()
+                pending_java_start_line = 0:usize
+                pending_java_lines = 0:usize
+            }
         }
         if ident.len() > 0 {
-            auto kind_raw = classify_symbol_kind_with_dialect(decl_text, dialect)
-            auto kind# = cede kind_raw
+            auto active_decl_text# = decl_text
+            if used_pending {
+                active_decl_text = effective_decl_buf.as_str()
+            }
+            auto kind# = string::new()
+            if kind_override.len() > 0:usize {
+                kind = cede kind_override
+            } else {
+                auto kind_raw = classify_symbol_kind_with_dialect(active_decl_text, dialect)
+                kind = cede kind_raw
+            }
             auto skip_decl = (dialect == LexicalDialect::Java && kind.as_str() == "constructor" && !is_valid_java_constructor_in_stack(open_stack, ident.as_str()))
             if !skip_decl {
                 auto scope_name# = string::new()
 
-                auto stripped = strip_declaration_modifiers(decl_text)
+                auto stripped = strip_declaration_modifiers(active_decl_text)
                 if stripped.starts_with("func ") {
                     auto recv = extract_go_receiver_type(stripped)
                     if recv.len() > 0 {
@@ -930,26 +1131,29 @@ pub fn outline_symbols_lines(
                     }
                 }
 
-                auto delim = detect_block_delimiter_with_dialect(decl_text, dialect)
+                auto delim# = BlockDelimiter::Brace
+                if !is_compact_ctor {
+                    delim = detect_block_delimiter_with_dialect(active_decl_text, dialect)
+                }
                 auto is_self_closed# = false
                 auto self_closed_chk = check_is_self_closed_structured(delim, lex.depth_after_brace, lex.depth_after_paren, lex.depth_before_brace, lex.has_code_brace_closer, lex.has_code_paren_closer)
                 auto can_self_close = delim == BlockDelimiter::Paren || lex.has_top_brace_opener
                 if can_self_close && self_closed_chk {
                     is_self_closed = true
                 }
-                auto arr_opt = find_arrow_function_pos(decl_text)
+                auto arr_opt = find_arrow_function_pos(active_decl_text)
                 if arr_opt.is_some() {
                     auto arr_idx = arr_opt.unwrap()
-                    auto after_arr = decl_text.substr(arr_idx + 2:usize, decl_text.len - arr_idx - 2:usize).trim()
+                    auto after_arr = active_decl_text.substr(arr_idx + 2:usize, active_decl_text.len - arr_idx - 2:usize).trim()
                     if !after_arr.starts_with("{") {
                         is_self_closed = true
                     }
                 }
-                if is_single_line_type_alias(decl_text) {
+                if is_single_line_type_alias(active_decl_text) {
                     is_self_closed = true
                 }
                 if kind == "type" {
-                    is_self_closed = is_single_line_type_alias(decl_text)
+                    is_self_closed = is_single_line_type_alias(active_decl_text)
                 }
 
                 auto sym_idx_opt# = Option<usize>::None
@@ -980,7 +1184,7 @@ pub fn outline_symbols_lines(
                         break
                     }
 
-                    auto range_s = snap_symbol_start_decorators(cur_line, first_stored_line, recent_lines)
+                    auto range_s = snap_symbol_start_decorators(decl_start_line, first_stored_line, recent_lines)
                     auto r_end# = Option<usize>::None
                     auto r_rel# = string::from("unknown")
                     if kind == "type" {
@@ -999,12 +1203,17 @@ pub fn outline_symbols_lines(
                         }
                     }
 
-                    auto detail_str# = string::from(pat_text.trim())
+                    auto detail_src# = pat_text.trim()
+                    if used_pending {
+                        detail_src = effective_decl_buf.as_str().trim()
+                    }
+                    auto detail_str# = string::from(detail_src)
                     if detail_str.as_str().ends_with("{") {
                         detail_str = string::from(detail_str.as_str().substr(0, detail_str.len() - 1:usize).trim())
                     }
                     if detail_str.len() > 100:usize {
-                        detail_str = string::from(detail_str.as_str().substr(0, 97))
+                        auto dcut = utf8_truncate_len(detail_str.as_str(), 97:usize)
+                        detail_str = string::from(detail_str.as_str().substr(0, dcut))
                         detail_str#.push_str("...")
                     }
 
@@ -1013,7 +1222,7 @@ pub fn outline_symbols_lines(
                     all_symbols#.push(SymbolRecord(
                         name = ident.clone(),
                         kind = kind.clone(),
-                        line = cur_line,
+                        line = decl_start_line,
                         range_start = range_s,
                         range_end = r_end,
                         scope = scope_name.clone(),
@@ -1042,7 +1251,7 @@ pub fn outline_symbols_lines(
                     }
                 }
 
-                if !is_self_closed && is_scope_declaration_with_dialect(decl_text, dialect) {
+                if !is_self_closed && (is_compact_ctor || is_scope_declaration_with_dialect(active_decl_text, dialect)) {
                     auto d_val# = lex.depth_before_brace
                     if delim == BlockDelimiter::Paren {
                         d_val = lex.depth_before_paren
@@ -1060,9 +1269,10 @@ pub fn outline_symbols_lines(
                         delimiter = delim,
                         depth = d_val,
                         indent = lex.statement_indent,
-                        line = cur_line,
+                        line = decl_start_line,
                         body_opened = opened,
-                        is_type = is_type_symbol_kind(kind.as_str())
+                        is_type = is_type_symbol_kind(kind.as_str()),
+                        is_record = (kind.as_str() == "record")
                     ))
                 }
             }

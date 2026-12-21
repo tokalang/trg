@@ -1457,6 +1457,294 @@ fn parse_java_declaration(line: str) -> JavaDeclParse {
     return make_empty_java_decl()
 }
 
+fn is_java_non_return_kw(w: str) -> bool {
+    if is_java_banned_kw(w) {
+        return true
+    }
+    return w == "class" || w == "interface" || w == "@interface" || w == "enum" || w == "record"
+}
+
+pub fn is_java_compact_constructor(line: str, record_name: str) -> bool {
+    auto trimmed = line.trim()
+    if trimmed.len == 0:usize || record_name.len == 0:usize || trimmed.starts_with("//") ||
+       trimmed.starts_with("/*") || trimmed.starts_with("*") || trimmed.starts_with("#") {
+        return false
+    }
+    auto pos# = 0:usize
+    loop pos < trimmed.len {
+        auto next_pos_opt = skip_java_inline_annotations(trimmed, pos)
+        if next_pos_opt.is_none() {
+            return false
+        }
+        pos = next_pos_opt.unwrap()
+        if pos >= trimmed.len {
+            return false
+        }
+        auto rem = trimmed.substr(pos, trimmed.len - pos)
+        if java_starts_with_kw(rem, "public") {
+            pos = pos + 6:usize
+        } else if java_starts_with_kw(rem, "private") {
+            pos = pos + 7:usize
+        } else if java_starts_with_kw(rem, "protected") {
+            pos = pos + 9:usize
+        } else {
+            break
+        }
+    }
+    loop pos < trimmed.len && is_java_ws(trimmed.byte_at(pos)) {
+        pos = pos + 1:usize
+    }
+    if pos >= trimmed.len {
+        return false
+    }
+    auto rem2 = trimmed.substr(pos, trimmed.len - pos)
+    if !rem2.starts_with(record_name) {
+        return false
+    }
+    if rem2.len == record_name.len {
+        return true
+    }
+    auto next_c = rem2.byte_at(record_name.len)
+    if is_java_ident_char(next_c) {
+        return false
+    }
+    auto after = rem2.substr(record_name.len, rem2.len - record_name.len).trim()
+    return after.len == 0:usize || after.starts_with("{")
+}
+
+pub fn is_java_pending_header_prefix(line: str) -> bool {
+    auto trimmed = line.trim()
+    if trimmed.len == 0:usize || trimmed.starts_with("//") || trimmed.starts_with("/*") ||
+       trimmed.starts_with("*") || trimmed.starts_with("#") {
+        return false
+    }
+
+    auto pos# = 0:usize
+    auto had_mod# = false
+    loop pos < trimmed.len {
+        auto next_pos_opt = skip_java_inline_annotations(trimmed, pos)
+        if next_pos_opt.is_none() {
+            return false
+        }
+        pos = next_pos_opt.unwrap()
+        if pos >= trimmed.len {
+            break
+        }
+        auto rem = trimmed.substr(pos, trimmed.len - pos)
+        if java_starts_with_kw(rem, "public") {
+            had_mod = true
+            pos = pos + 6:usize
+        } else if java_starts_with_kw(rem, "private") {
+            had_mod = true
+            pos = pos + 7:usize
+        } else if java_starts_with_kw(rem, "protected") {
+            had_mod = true
+            pos = pos + 9:usize
+        } else if java_starts_with_kw(rem, "static") {
+            had_mod = true
+            pos = pos + 6:usize
+        } else if java_starts_with_kw(rem, "final") {
+            had_mod = true
+            pos = pos + 5:usize
+        } else if java_starts_with_kw(rem, "abstract") {
+            had_mod = true
+            pos = pos + 8:usize
+        } else if java_starts_with_kw(rem, "native") {
+            had_mod = true
+            pos = pos + 6:usize
+        } else if java_starts_with_kw(rem, "strictfp") {
+            had_mod = true
+            pos = pos + 8:usize
+        } else if java_starts_with_kw(rem, "default") {
+            had_mod = true
+            pos = pos + 7:usize
+        } else if java_starts_with_kw(rem, "sealed") {
+            had_mod = true
+            pos = pos + 6:usize
+        } else if java_starts_with_kw(rem, "non-sealed") {
+            had_mod = true
+            pos = pos + 10:usize
+        } else if java_starts_with_kw(rem, "transient") {
+            had_mod = true
+            pos = pos + 9:usize
+        } else if java_starts_with_kw(rem, "volatile") {
+            had_mod = true
+            pos = pos + 8:usize
+        } else if java_starts_with_kw(rem, "synchronized") {
+            auto after_sync = rem.substr(12:usize, rem.len - 12:usize).trim()
+            if after_sync.starts_with("(") {
+                return false
+            }
+            had_mod = true
+            pos = pos + 12:usize
+        } else {
+            break
+        }
+    }
+
+    loop pos < trimmed.len && is_java_ws(trimmed.byte_at(pos)) {
+        pos = pos + 1:usize
+    }
+    if pos >= trimmed.len {
+        return had_mod
+    }
+
+    if trimmed.substr(pos, trimmed.len - pos).starts_with("@interface") {
+        return false
+    }
+
+    auto cur_pos# = pos
+    auto had_generic# = false
+    if trimmed.byte_at(cur_pos) == ('<' as char) {
+        auto g_depth# = 0:usize
+        auto gi# = cur_pos
+        loop gi < trimmed.len {
+            auto ch = trimmed.byte_at(gi)
+            if ch == ('<' as char) {
+                g_depth = g_depth + 1:usize
+            } else if ch == ('>' as char) {
+                if g_depth > 0:usize { g_depth = g_depth - 1:usize }
+                if g_depth == 0:usize {
+                    gi = gi + 1:usize
+                    break
+                }
+            } else if ch == ('(' as char) || ch == (')' as char) || ch == ('{' as char) || ch == ('}' as char) ||
+                      ch == (';' as char) || ch == ('=' as char) {
+                return false
+            }
+            gi = gi + 1:usize
+        }
+        if g_depth != 0:usize {
+            return true
+        }
+        had_generic = true
+        auto after_g_opt = skip_java_inline_annotations(trimmed, gi)
+        if after_g_opt.is_none() {
+            return false
+        }
+        cur_pos = after_g_opt.unwrap()
+    }
+
+    if cur_pos >= trimmed.len {
+        return had_mod || had_generic
+    }
+
+    auto angle_d# = 0:usize
+    auto bracket_d# = 0:usize
+    auto si# = cur_pos
+    loop si < trimmed.len {
+        auto ch = trimmed.byte_at(si)
+        if ch == ('<' as char) {
+            angle_d = angle_d + 1:usize
+        } else if ch == ('>' as char) {
+            if angle_d > 0:usize {
+                angle_d = angle_d - 1:usize
+            } else {
+                return false
+            }
+        } else if ch == ('[' as char) {
+            bracket_d = bracket_d + 1:usize
+        } else if ch == (']' as char) {
+            if bracket_d > 0:usize {
+                bracket_d = bracket_d - 1:usize
+            } else {
+                return false
+            }
+        } else if angle_d == 0:usize && bracket_d == 0:usize {
+            if ch == ('(' as char) || ch == (')' as char) || ch == ('{' as char) || ch == ('}' as char) ||
+               ch == (';' as char) || ch == ('=' as char) || ch == (',' as char) || ch == ('+' as char) ||
+               ch == ('*' as char) || ch == ('/' as char) || ch == ('%' as char) || ch == ('!' as char) ||
+               ch == ('&' as char) || ch == ('|' as char) || ch == ('^' as char) || ch == ('~' as char) ||
+               ch == (':' as char) || ch == ('?' as char) || ch == ('"' as char) || ch == ('\'' as char) {
+                return false
+            }
+            if ch == ('-' as char) && si + 1:usize < trimmed.len && trimmed.byte_at(si + 1:usize) == ('>' as char) {
+                return false
+            }
+        } else if ch == ('(' as char) || ch == (')' as char) || ch == ('{' as char) || ch == ('}' as char) ||
+                  ch == (';' as char) || ch == ('=' as char) {
+            return false
+        }
+        si = si + 1:usize
+    }
+
+    auto tokens# = Vec<string>::new()
+    auto ti# = cur_pos
+    loop ti < trimmed.len {
+        loop ti < trimmed.len && is_java_ws(trimmed.byte_at(ti)) {
+            ti = ti + 1:usize
+        }
+        if ti >= trimmed.len {
+            break
+        }
+        auto ch = trimmed.byte_at(ti)
+        if ch == ('@' as char) {
+            auto skip_a_opt = skip_java_inline_annotations(trimmed, ti)
+            if skip_a_opt.is_none() {
+                return false
+            }
+            ti = skip_a_opt.unwrap()
+            continue
+        }
+        if ch == ('[' as char) {
+            auto b_start = ti
+            auto b_d# = 0:usize
+            loop ti < trimmed.len {
+                auto bc = trimmed.byte_at(ti)
+                if bc == ('[' as char) { b_d = b_d + 1:usize }
+                else if bc == (']' as char) {
+                    if b_d > 0:usize { b_d = b_d - 1:usize }
+                    if b_d == 0:usize {
+                        ti = ti + 1:usize
+                        break
+                    }
+                }
+                ti = ti + 1:usize
+            }
+            if tokens.len() > 0:usize {
+                auto last_i = tokens.len() - 1:usize
+                auto &last_tok# = tokens#.borrow_mut(last_i)
+                last_tok#.push_str(trimmed.substr(b_start, ti - b_start))
+            } else {
+                return false
+            }
+            continue
+        }
+
+        auto tok_start = ti
+        auto ta_d# = 0:usize
+        auto tb_d# = 0:usize
+        loop ti < trimmed.len {
+            auto tc = trimmed.byte_at(ti)
+            if tc == ('<' as char) {
+                ta_d = ta_d + 1:usize
+            } else if tc == ('>' as char) {
+                if ta_d > 0:usize { ta_d = ta_d - 1:usize }
+            } else if tc == ('[' as char) {
+                tb_d = tb_d + 1:usize
+            } else if tc == (']' as char) {
+                if tb_d > 0:usize { tb_d = tb_d - 1:usize }
+            } else if ta_d == 0:usize && tb_d == 0:usize && is_java_ws(tc) {
+                break
+            }
+            ti = ti + 1:usize
+        }
+        tokens#.push(string::from(trimmed.substr(tok_start, ti - tok_start)))
+    }
+
+    if tokens.len() == 0:usize {
+        return had_mod || had_generic
+    }
+    if tokens.len() == 1:usize {
+        auto tok = tokens.borrow(0).as_str()
+        if tok.len == 0:usize || !is_java_ident_start(tok.byte_at(0)) || is_java_non_return_kw(tok) {
+            return false
+        }
+        return true
+    }
+    return false
+}
+
 pub fn extract_declared_identifier(line: str) -> string {
     return extract_declared_identifier_with_dialect(line, LexicalDialect::Toka)
 }
@@ -2180,12 +2468,19 @@ pub fn detect_declaration_scope_with_dialect(line: str, dialect: LexicalDialect)
 
 pub shape ScopeTracker (
     frames#: Vec<ScopeFrame>,
-    dialect: LexicalDialect
+    dialect: LexicalDialect,
+    pending_java_hdr#: string,
+    pending_java_lines#: usize
 )
 
 impl ScopeTracker {
     pub fn new(dialect: LexicalDialect) -> ScopeTracker {
-        return ScopeTracker(frames = Vec<ScopeFrame>::new(), dialect = dialect)
+        return ScopeTracker(
+            frames = Vec<ScopeFrame>::new(),
+            dialect = dialect,
+            pending_java_hdr = string::new(),
+            pending_java_lines = 0:usize
+        )
     }
 
     pub fn update(
@@ -2268,12 +2563,112 @@ impl ScopeTracker {
             break
         }
 
-        auto scope_decl# = string::new()
-        if !(self.dialect == LexicalDialect::Java && depth_before_paren > 0:usize) {
-            scope_decl = detect_declaration_scope_with_dialect(code_text, self.dialect)
+        auto in_java_type_member# = false
+        auto top_record_name# = string::new()
+        if self.dialect == LexicalDialect::Java && depth_before_paren == 0:usize && self.frames.len() > 0:usize {
+            auto top_i = self.frames.len() - 1:usize
+            auto &top_f = self.frames.borrow(top_i)
+            if top_f.body_opened && top_f.delimiter == BlockDelimiter::Brace && depth_before_brace == top_f.depth + 1:usize {
+                auto top_parsed = parse_java_declaration(top_f.name.as_str())
+                if top_parsed.matched {
+                    auto tk = top_parsed.kind.as_str()
+                    if tk == "class" || tk == "interface" || tk == "enum" || tk == "record" {
+                        in_java_type_member = true
+                        if tk == "record" {
+                            top_record_name = cede top_parsed.name
+                        }
+                    }
+                }
+            }
         }
+
+        auto ct = code_text.trim()
+        if !in_java_type_member || ct.len == 0:usize {
+            if self.pending_java_hdr.len() > 0:usize {
+                self.pending_java_hdr = string::new()
+                self.pending_java_lines = 0:usize
+            }
+        }
+
+        auto scope_decl# = string::new()
+        auto matched_compact_ctor# = false
+        auto used_pending_hdr# = false
+
+        if in_java_type_member && ct.len > 0:usize && self.pending_java_hdr.len() > 0:usize {
+            auto combined# = self.pending_java_hdr.clone()
+            combined#.push_str(" ")
+            combined#.push_str(ct)
+            auto comb_parsed = parse_java_declaration(combined.as_str())
+            if comb_parsed.matched && comb_parsed.kind.as_str() == "method" {
+                scope_decl = detect_declaration_scope_with_dialect(combined.as_str(), self.dialect)
+                self.pending_java_hdr = string::new()
+                self.pending_java_lines = 0:usize
+                used_pending_hdr = true
+            } else if top_record_name.len() > 0:usize && is_java_compact_constructor(combined.as_str(), top_record_name.as_str()) {
+                auto cut_c# = combined.len()
+                auto brace_opt_c = combined.as_str().index_of('{' as char)
+                if brace_opt_c.is_some() {
+                    cut_c = brace_opt_c.unwrap()
+                }
+                auto pref_c# = combined.as_str().substr(0, cut_c).trim()
+                if pref_c.len + 2:usize > 60:usize {
+                    auto ucut_c = utf8_truncate_len(pref_c, 58:usize)
+                    pref_c = pref_c.substr(0, ucut_c).trim()
+                }
+                auto res_c# = string::from(pref_c)
+                res_c#.push_str("()")
+                scope_decl = cede res_c
+                self.pending_java_hdr = string::new()
+                self.pending_java_lines = 0:usize
+                matched_compact_ctor = true
+                used_pending_hdr = true
+            } else if self.pending_java_lines < 3:usize && depth_after_brace == depth_before_brace && depth_after_paren == 0:usize && is_java_pending_header_prefix(combined.as_str()) {
+                self.pending_java_hdr = cede combined
+                self.pending_java_lines = self.pending_java_lines + 1:usize
+                used_pending_hdr = true
+            } else {
+                self.pending_java_hdr = string::new()
+                self.pending_java_lines = 0:usize
+            }
+        }
+
+        if !used_pending_hdr && !(self.dialect == LexicalDialect::Java && depth_before_paren > 0:usize) {
+            scope_decl = detect_declaration_scope_with_dialect(code_text, self.dialect)
+            if scope_decl.len() == 0:usize && in_java_type_member && ct.len > 0:usize {
+                if top_record_name.len() > 0:usize && is_java_compact_constructor(code_text, top_record_name.as_str()) {
+                    auto cut_c# = ct.len
+                    auto brace_opt_c = ct.index_of('{' as char)
+                    if brace_opt_c.is_some() {
+                        cut_c = brace_opt_c.unwrap()
+                    }
+                    auto pref_c# = ct.substr(0, cut_c).trim()
+                    if pref_c.len + 2:usize > 60:usize {
+                        auto ucut_c = utf8_truncate_len(pref_c, 58:usize)
+                        pref_c = pref_c.substr(0, ucut_c).trim()
+                    }
+                    auto res_c# = string::from(pref_c)
+                    res_c#.push_str("()")
+                    scope_decl = cede res_c
+                    matched_compact_ctor = true
+                } else if depth_after_brace == depth_before_brace && depth_after_paren == 0:usize && is_java_pending_header_prefix(code_text) {
+                    self.pending_java_hdr = string::from(ct)
+                    self.pending_java_lines = 1:usize
+                }
+            }
+        }
+
+        if scope_decl.len() > 0 || depth_after_brace != depth_before_brace || has_code_brace_closer {
+            if self.pending_java_hdr.len() > 0:usize {
+                self.pending_java_hdr = string::new()
+                self.pending_java_lines = 0:usize
+            }
+        }
+
         if scope_decl.len() > 0 {
-            auto delim = detect_block_delimiter_with_dialect(code_text, self.dialect)
+            auto delim# = BlockDelimiter::Brace
+            if !matched_compact_ctor {
+                delim = detect_block_delimiter_with_dialect(code_text, self.dialect)
+            }
             auto target_d# = depth_before_brace
             if delim == BlockDelimiter::Paren {
                 target_d = depth_before_paren
